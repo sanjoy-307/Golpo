@@ -1,0 +1,114 @@
+name: Build & Publish Golpokar Debug APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "Force a fresh Gradle Debug APK build even if dist/golpokar-v1.0-debug.apk exists"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare verified APK from dist/ or build with Gradle
+        id: prepare
+        run: |
+          mkdir -p dist
+          if [ "${{ github.event.inputs.force_rebuild }}" != "true" ] && [ -f dist/golpokar-v1.0-debug.apk ] && [ -f dist/SHA256SUMS.txt ]; then
+            if (cd dist && sha256sum -c SHA256SUMS.txt); then
+              echo "Using verified prebuilt APK from dist/golpokar-v1.0-debug.apk"
+              echo "need_build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "need_build=true" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        if: steps.prepare.outputs.need_build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        if: steps.prepare.outputs.need_build == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore debug keystore
+        if: steps.prepare.outputs.need_build == 'true'
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          elif [ ! -f .env ]; then
+            touch .env
+          fi
+          chmod +x gradlew
+
+      - name: Build Debug APK
+        if: steps.prepare.outputs.need_build == 'true'
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" || true
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk dist/golpokar-v1.0-debug.apk
+          (cd dist && sha256sum golpokar-v1.0-debug.apk > SHA256SUMS.txt)
+
+      - name: Verify APK signature and checksum
+        run: |
+          ls -lh dist/golpokar-v1.0-debug.apk
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose dist/golpokar-v1.0-debug.apk | head -n 10
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: golpokar-v1.0-debug-apk
+          path: |
+            dist/golpokar-v1.0-debug.apk
+            dist/SHA256SUMS.txt
+          retention-days: 90
+
+      - name: Publish GitHub Release (v1.0-debug)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0-debug
+          name: "Golpokar v1.0 (Debug APK)"
+          body: |
+            **Debug APK** (এটি Release APK নয় — play-store upload signing ছাড়া)।
+
+            - **File:** `golpokar-v1.0-debug.apk`
+            - **Package:** `com.aistudio.cartoonstudio.kzmpxr` (`versionCode=1`, `versionName=1.0`, `minSdk=24`)
+            - **Checksum file:** `SHA256SUMS.txt`
+          files: |
+            dist/golpokar-v1.0-debug.apk
+            dist/SHA256SUMS.txt
+          prerelease: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
