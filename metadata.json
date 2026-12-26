@@ -1,0 +1,6 @@
+{
+  "name": "গল্পকার",
+  "description": "AI-powered Bangla Cartoon Story Creator with consistent characters, scene builder, voice, animation, preview, and real export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

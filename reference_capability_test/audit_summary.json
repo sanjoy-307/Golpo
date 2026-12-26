@@ -1,0 +1,8 @@
+{
+  "honestyNote": "Host-rendered Skia 2D Canvas + ChunkedAudioMixer + ffmpeg (libx264/aac). Cadence cue WAVs are NOT human Bangla TTS. NOT Android hardware MediaCodec or photorealistic 3D CGI.",
+  "productionFormatsCount": 10,
+  "autoModePromptDetectedFormat": "cinematic_action",
+  "testA": {"file":"test_a_sky_guardian_original.mp4","bytes":4692155,"durationSec":24.00,"scenes":3,"fps":12,"resolution":"960x540","peakDbfs":-5.52,"rmsDbfs":-17.09,"hardClipped":0,"consistencyScore":100,"sha256":"431682f870ad99a99b0990f1101641eda19a18209fcfbb09ebc3cb374cf006cb"},
+  "testB": {"file":"test_b_mountain_colossus_original.mp4","bytes":4813843,"durationSec":24.00,"scenes":3,"fps":12,"resolution":"960x540","peakDbfs":-5.43,"rmsDbfs":-17.69,"hardClipped":0,"consistencyScore":100,"sha256":"65101fb4e51b6ec4f86485673739cd0037d85f55813234172e6ce28ef89d2057"},
+  "drama3Min": {"file":"original_3min_cinematic_drama.mp4","bytes":27492445,"durationSec":180.00,"scenes":18,"fps":10,"resolution":"960x540","peakDbfs":-5.31,"rmsDbfs":-17.69,"hardClipped":0,"consistencyScore":98,"sha256":"5247bdee2ffa9098245a4b1559c2c6740349c9bd26ff12279395d02045ad522c"}
+}

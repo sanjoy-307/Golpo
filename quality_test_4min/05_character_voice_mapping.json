@@ -1,0 +1,7 @@
+[
+  {"characterId":"ch_rafik","name":"রফিক","ageBand":"middle_aged_man","ageBandBn":"মধ্যবয়স্ক পুরুষ","voiceId":"vp_middle_aged_man_eee0c5","voiceType":"male","pitch":0.894,"toneWarmth":-0.202,"resonance":1.120,"speed":0.968,"energy":1.015,"breathPauseMs":347,"articulation":1.114},
+  {"characterId":"ch_salma","name":"সালমা","ageBand":"young_woman","ageBandBn":"তরুণী","voiceId":"vp_young_woman_d2621e","voiceType":"female","pitch":1.142,"toneWarmth":0.188,"resonance":0.943,"speed":0.972,"energy":1.007,"breathPauseMs":245,"articulation":1.082},
+  {"characterId":"ch_tamim","name":"তামিম","ageBand":"older_girl","ageBandBn":"বড় মেয়ে শিশু","voiceId":"vp_older_girl_025961","voiceType":"child","pitch":1.242,"toneWarmth":0.313,"resonance":0.869,"speed":1.042,"energy":1.107,"breathPauseMs":222,"articulation":1.028},
+  {"characterId":"ch_rini","name":"রিনি","ageBand":"young_girl","ageBandBn":"ছোট মেয়ে শিশু","voiceId":"vp_young_girl_f1633c","voiceType":"child","pitch":1.380,"toneWarmth":0.448,"resonance":0.842,"speed":1.070,"energy":1.138,"breathPauseMs":213,"articulation":0.993},
+  {"characterId":"ch_hashem","name":"হাশেম দাদু","ageBand":"elder_man","ageBandBn":"বৃদ্ধ পুরুষ","voiceId":"vp_elder_man_4c4573","voiceType":"elder","pitch":0.761,"toneWarmth":-0.228,"resonance":1.202,"speed":0.867,"energy":0.836,"breathPauseMs":408,"articulation":0.945}
+]
