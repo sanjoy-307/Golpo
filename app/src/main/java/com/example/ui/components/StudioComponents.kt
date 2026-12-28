@@ -234,6 +234,8 @@ fun StudioErrorCard(
     actionHint: String,
     onRetry: (() -> Unit)? = null,
     retryLabel: String = "আবার চেষ্টা করুন",
+    onNewStory: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -265,13 +267,42 @@ fun StudioErrorCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (onRetry != null) {
+            if (onRetry != null || onNewStory != null || onDismiss != null) {
                 Spacer(Modifier.height(4.dp))
-                OutlinedButton(
-                    onClick = onRetry,
-                    modifier = Modifier.testTag("retry_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(retryLabel)
+                    if (onRetry != null) {
+                        OutlinedButton(
+                            onClick = onRetry,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("retry_button")
+                        ) {
+                            Text(retryLabel)
+                        }
+                    }
+                    if (onNewStory != null) {
+                        OutlinedButton(
+                            onClick = onNewStory,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("error_new_story_button")
+                        ) {
+                            Text("নতুন গল্প")
+                        }
+                    }
+                    if (onDismiss != null) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("error_dismiss_button")
+                        ) {
+                            Text("বন্ধ করুন")
+                        }
+                    }
                 }
             }
         }

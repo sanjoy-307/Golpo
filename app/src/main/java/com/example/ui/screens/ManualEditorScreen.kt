@@ -877,7 +877,7 @@ private fun DialogueAndVoiceTab(
             isThisRecording = isThisRecording,
             onUpdate = { updated -> vm.updateDialogue(safeIdx, dl.id) { updated } },
             onDelete = { vm.deleteDialogue(safeIdx, dl.id) },
-            onTtsPreview = { vm.previewVoice(dl.text, dl.speed, dl.pitch) },
+            onTtsPreview = { vm.previewVoiceForDialogue(safeIdx, dl) },
             onSynthWav = { vm.synthesizeDialogueWav(safeIdx, dl) },
             onRecord = { onRecordClick(safeIdx, dl.id) },
             onCancelRecord = { vm.cancelRecording() },

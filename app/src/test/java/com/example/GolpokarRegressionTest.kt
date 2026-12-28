@@ -122,7 +122,8 @@ class GolpokarRegressionTest {
             renderedCount++
         }
         bmp.recycle()
-        assertEquals(30, renderedCount)
+        assertEquals(Catalogs.locations.size, renderedCount)
+        assertTrue(renderedCount >= 30)
     }
 
     @Test

@@ -246,8 +246,16 @@ class MoodBgmPreviewPlayer(
                 track = built
                 built.play()
 
+                val ambientDspState = AudioMixRenderer.AmbientDspState()
+                var lastAmbientId = ""
                 while (isActive && running) {
                     val s = state
+                    if (s.ambientId != lastAmbientId) {
+                        ambientDspState.lp = 0f
+                        ambientDspState.lp2 = 0f
+                        ambientDspState.oscPhase = 0.0
+                        lastAmbientId = s.ambientId
+                    }
                     val targetGain = when {
                         s.isMuted -> 0f
                         s.isDucked -> 0.34f
@@ -265,7 +273,8 @@ class MoodBgmPreviewPlayer(
                         sampleCount = chunkSamples,
                         sampleRate = sampleRate,
                         volume = s.ambientVolume * 0.26f,
-                        startSampleOffset = sampleCursor
+                        startSampleOffset = sampleCursor,
+                        dspState = ambientDspState
                     )
                     for (i in 0 until chunkSamples) {
                         currentGain += (targetGain - currentGain) * 0.015f

@@ -243,7 +243,7 @@ class GolpokarFourMinDramaQualityTest {
         val fps = 10
         val ffCmd = listOf(
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "${w}x${h}", "-r", "$fps", "-i", "-",
+            "-f", "rawvideo", "-pix_fmt", "bgra", "-s", "${w}x${h}", "-r", "$fps", "-i", "-",
             "-i", wavOut.absolutePath,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",

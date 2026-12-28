@@ -59,6 +59,7 @@ class ChunkedAudioMixer(
         val pitch: Float,
         val volume: Float,
         val deliveryPlan: VoiceDeliveryPlan? = null,
+        val hasBakedVoice: Boolean = false,
         var loaded: Boolean = false,
         var pcm: FloatArray? = null,
         var clipFadeSamples: Int = 0
@@ -123,12 +124,18 @@ class ChunkedAudioMixer(
                 val dlStart = ((sceneStartSec + window.startSec) * this.sampleRate).toInt().coerceIn(0, totalSamples)
                 val dlEnd = ((sceneStartSec + window.speechEndSec) * this.sampleRate).toInt().coerceIn(dlStart, totalSamples)
                 val speakerProfile = charMap[line.speakerId]
-                val rawSpd = if (line.voiceType == "auto" && abs(line.speed - 1f) < 0.001f && speakerProfile != null) {
-                    speakerProfile.voiceSpeed
-                } else line.speed
-                val rawPitch = if (line.voiceType == "auto" && abs(line.pitch - 1f) < 0.001f && speakerProfile != null) {
-                    speakerProfile.voicePitch
-                } else line.pitch
+                val rawSpd = when {
+                    line.audioHasBakedVoice -> 1f
+                    line.voiceType == "auto" && abs(line.speed - 1f) < 0.001f && speakerProfile != null ->
+                        speakerProfile.voiceSpeed
+                    else -> line.speed
+                }
+                val rawPitch = when {
+                    line.audioHasBakedVoice -> 1f
+                    line.voiceType == "auto" && abs(line.pitch - 1f) < 0.001f && speakerProfile != null ->
+                        speakerProfile.voicePitch
+                    else -> line.pitch
+                }
                 val deliveryPlan = speakerProfile?.let {
                     VoiceProfileResolver.buildDeliveryPlan(
                         character = it,
@@ -148,7 +155,8 @@ class ChunkedAudioMixer(
                     speed = if (rawSpd.isFinite()) rawSpd.coerceIn(0.5f, 2f) else 1f,
                     pitch = if (rawPitch.isFinite()) rawPitch.coerceIn(0.5f, 2f) else 1f,
                     volume = line.volume.coerceIn(0f, 1.5f),
-                    deliveryPlan = deliveryPlan
+                    deliveryPlan = deliveryPlan,
+                    hasBakedVoice = line.audioHasBakedVoice
                 )
             }
             sceneStartSec += sceneDur
@@ -212,7 +220,7 @@ class ChunkedAudioMixer(
             pitchShiftedClips++
             AudioMixRenderer.applyPitchShiftPcm(speedAdjusted, plan.pitch, sampleRate)
         } else speedAdjusted
-        val processed = if (plan.deliveryPlan != null && pitchAdjusted.size > 64) {
+        val processed = if (plan.deliveryPlan != null && pitchAdjusted.size > 64 && !plan.hasBakedVoice) {
             VoiceDspProcessor.applyDeliveryDsp(pitchAdjusted, sampleRate, plan.deliveryPlan)
         } else pitchAdjusted
         val wasClipped = maxLen < resampledLen

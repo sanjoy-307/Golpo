@@ -1,53 +1,39 @@
-name: Build & Publish Golpokar Debug APK
+name: Build, Test & Publish Golpokar Debug APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
   workflow_dispatch:
     inputs:
-      force_rebuild:
-        description: "Force a fresh Gradle Debug APK build even if dist/golpokar-v1.0-debug.apk exists"
+      publish_release:
+        description: "Publish/update GitHub prerelease (v1.0-debug) after verification"
         required: false
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
 
 jobs:
-  build-and-publish:
+  build-test-and-publish:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Prepare verified APK from dist/ or build with Gradle
-        id: prepare
-        run: |
-          mkdir -p dist
-          if [ "${{ github.event.inputs.force_rebuild }}" != "true" ] && [ -f dist/golpokar-v1.0-debug.apk ] && [ -f dist/SHA256SUMS.txt ]; then
-            if (cd dist && sha256sum -c SHA256SUMS.txt); then
-              echo "Using verified prebuilt APK from dist/golpokar-v1.0-debug.apk"
-              echo "need_build=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          echo "need_build=true" >> "$GITHUB_OUTPUT"
-
       - name: Set up JDK 21
-        if: steps.prepare.outputs.need_build == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Gradle
-        if: steps.prepare.outputs.need_build == 'true'
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Restore debug keystore
-        if: steps.prepare.outputs.need_build == 'true'
+      - name: Restore debug keystore and prepare environment
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -67,26 +53,92 @@ jobs:
           fi
           chmod +x gradlew
 
-      - name: Build Debug APK
-        if: steps.prepare.outputs.need_build == 'true'
+      - name: Ensure Android SDK 37 is installed
         run: |
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0"
+
+      - name: Run unit and regression tests
+        run: |
+          ./gradlew :app:testDebugUnitTest \
+            --tests "com.example.ExampleUnitTest" \
+            --tests "com.example.GolpokarAiModeRegressionTest" \
+            --tests "com.example.GolpokarRegressionTest" \
+            --no-daemon --stacktrace
+
+      - name: Build Debug APK
+        run: |
           ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/golpokar-v1.0-debug.apk
           (cd dist && sha256sum golpokar-v1.0-debug.apk > SHA256SUMS.txt)
 
-      - name: Verify APK signature and checksum
+      - name: Verify APK checksum and signature
         run: |
           ls -lh dist/golpokar-v1.0-debug.apk
           (cd dist && sha256sum -c SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
           APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose dist/golpokar-v1.0-debug.apk | head -n 10
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found under $ANDROID_SDK_ROOT/build-tools"
+            exit 1
           fi
+          "$APKSIGNER" verify --verbose dist/golpokar-v1.0-debug.apk
 
-      - name: Upload APK artifact
+      - name: Write test and build report summary
+        if: always()
+        run: |
+          {
+            echo "## Golpokar CI Build & Test Report"
+            echo "- **Branch / Ref:** \`${GITHUB_REF_NAME}\`"
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+            echo "- **Timestamp (UTC):** \`$(date -u +"%Y-%m-%dT%H:%M:%SZ")\`"
+            echo ""
+            echo "### Unit & Regression Tests"
+            python3 - <<'PYEOF'
+          import glob, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          if not files:
+              print("- No JUnit XML reports found.")
+          else:
+              total = fail = err = skip = 0
+              for p in files:
+                  r = ET.parse(p).getroot()
+                  t = int(r.attrib.get("tests", 0))
+                  f = int(r.attrib.get("failures", 0))
+                  e = int(r.attrib.get("errors", 0))
+                  s = int(r.attrib.get("skipped", 0))
+                  total += t; fail += f; err += e; skip += s
+                  print(f"- \`{r.attrib.get('name')}\`: tests={t}, fail={f}, err={e}, skip={s}")
+              print(f"- **Total:** tests={total}, fail={fail}, err={err}, skip={skip}")
+          PYEOF
+            echo ""
+            echo "### Debug APK Artifact"
+            if [ -f dist/golpokar-v1.0-debug.apk ] && [ -f dist/SHA256SUMS.txt ]; then
+              SIZE=$(stat -c%s dist/golpokar-v1.0-debug.apk)
+              SHA=$(awk '{print $1}' dist/SHA256SUMS.txt)
+              echo "- **File:** \`golpokar-v1.0-debug.apk\`"
+              echo "- **Package:** \`com.aistudio.cartoonstudio.kzmpxr\` (\`versionCode=1\`, \`versionName=1.0\`, \`minSdk=24\`, \`targetSdk=37\`)"
+              echo "- **Size:** \`${SIZE} bytes\`"
+              echo "- **SHA-256:** \`${SHA}\`"
+              echo "- **Type:** Debug APK (not Play Store release-signed)"
+            else
+              echo "- APK was not produced."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golpokar-unit-test-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: golpokar-v1.0-debug-apk
@@ -95,16 +147,17 @@ jobs:
             dist/SHA256SUMS.txt
           retention-days: 90
 
-      - name: Publish GitHub Release (v1.0-debug)
+      - name: Publish GitHub prerelease (v1.0-debug)
+        if: github.event_name == 'push' || inputs.publish_release != false
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0-debug
           name: "Golpokar v1.0 (Debug APK)"
           body: |
-            **Debug APK** (এটি Release APK নয় — play-store upload signing ছাড়া)।
+            **Debug APK** (এটি Release APK নয় — Play Store upload signing ছাড়া)।
 
             - **File:** `golpokar-v1.0-debug.apk`
-            - **Package:** `com.aistudio.cartoonstudio.kzmpxr` (`versionCode=1`, `versionName=1.0`, `minSdk=24`)
+            - **Package:** `com.aistudio.cartoonstudio.kzmpxr` (`versionCode=1`, `versionName=1.0`, `minSdk=24`, `targetSdk=37`)
             - **Checksum file:** `SHA256SUMS.txt`
           files: |
             dist/golpokar-v1.0-debug.apk

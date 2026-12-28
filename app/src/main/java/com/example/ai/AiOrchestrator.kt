@@ -382,6 +382,7 @@ class AiOrchestrator(
         styleImage: Bitmap?,
         seriesContext: com.example.domain.SeriesInfo? = null,
         diversityBlueprint: com.example.engine.CreativeBlueprint? = null,
+        previousEpisode: CartoonProject? = null,
         onStage: (stageIndex: Int, labelBn: String, partialText: String, modelName: String) -> Unit
     ): Result<CartoonProject> = route(AiCapability.STORY_GENERATION, maxRetriesPerProvider = defaultMaxRetriesPerProvider) { adapter ->
         if (adapter is FirebaseAiStoryProvider) {
@@ -391,6 +392,7 @@ class AiOrchestrator(
                 styleImage = styleImage,
                 seriesContext = seriesContext,
                 diversityBlueprint = diversityBlueprint,
+                previousEpisode = previousEpisode,
                 onStage = onStage
             )
         } else {

@@ -160,6 +160,13 @@ fun GolpokarApp(
     val historyIntegrity by vm.historyIntegrity.collectAsState()
     val openHistoryNonce by vm.openHistoryNonce.collectAsState()
     val openSettingsNonce by vm.openSettingsNonce.collectAsState()
+    val aiSessionNonce by vm.aiSessionNonce.collectAsState()
+    val lastDirectorSummary by vm.lastDirectorSummary.collectAsState()
+    val latestSeriesTitle = remember(currentProject.id, currentProject.scenes.size, projects) {
+        currentProject.takeIf { it.scenes.isNotEmpty() }?.let { it.series?.seriesTitle?.ifBlank { null } ?: it.title.ifBlank { it.name } }
+            ?: projects.firstOrNull { it.scenes.isNotEmpty() }?.let { it.series?.seriesTitle?.ifBlank { null } ?: it.title.ifBlank { it.name } }
+            ?: ""
+    }
 
     val diagnosticsText = remember(
         voiceStatus,
@@ -299,7 +306,7 @@ fun GolpokarApp(
                         projects = projects,
                         diagnosticsText = diagnosticsText,
                         onOpenAiMode = {
-                            vm.resetAiState()
+                            vm.startNewAiStorySession()
                             navController.navigate(Routes.AI_MODE)
                         },
                         onOpenManualMode = {
@@ -376,7 +383,10 @@ fun GolpokarApp(
                         onPickStyleImage = onPickStyleImage,
                         onPickCustomFont = onPickCustomFont,
                         onAnalyzeReferenceVideo = vm::analyzeCurrentReferenceVideo,
-                        onClearReference = vm::clearReference
+                        onClearReference = vm::clearReference,
+                        sessionNonce = aiSessionNonce,
+                        onNewStory = vm::startNewAiStorySession,
+                        latestSeriesTitle = latestSeriesTitle
                     )
                 }
 
@@ -390,7 +400,7 @@ fun GolpokarApp(
                         onPreview = { navController.navigate(Routes.PREVIEW) },
                         onExport = { navController.navigate(Routes.EXPORT) },
                         onRegenerateAll = {
-                            vm.resetAiState()
+                            vm.startNewAiStorySession()
                             navController.navigate(Routes.AI_MODE)
                         },
                         onRegenerateScene = vm::regenerateScene,
@@ -398,7 +408,9 @@ fun GolpokarApp(
                         onRunQualityCheck = { vm.runQualityCheck() },
                         onRegenerateBackground = vm::regenerateSceneBackground,
                         onRegenerateCharacterLook = vm::regenerateCharacterLook,
-                        onRegenerateCharacterVoice = vm::regenerateCharacterVoice
+                        onRegenerateCharacterVoice = vm::regenerateCharacterVoice,
+                        directorSummary = lastDirectorSummary,
+                        onSaveStory = vm::saveCurrentProjectNow
                     )
                 }
 

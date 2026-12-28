@@ -108,12 +108,18 @@ object AudioMixRenderer {
                                     decoded.size
                                 }
                                 val speakerProfile = charMap[line.speakerId]
-                                val rawSpd = if (line.voiceType == "auto" && abs(line.speed - 1f) < 0.001f && speakerProfile != null) {
-                                    speakerProfile.voiceSpeed
-                                } else line.speed
-                                val rawPitch = if (line.voiceType == "auto" && abs(line.pitch - 1f) < 0.001f && speakerProfile != null) {
-                                    speakerProfile.voicePitch
-                                } else line.pitch
+                                val rawSpd = when {
+                                    line.audioHasBakedVoice -> 1f
+                                    line.voiceType == "auto" && abs(line.speed - 1f) < 0.001f && speakerProfile != null ->
+                                        speakerProfile.voiceSpeed
+                                    else -> line.speed
+                                }
+                                val rawPitch = when {
+                                    line.audioHasBakedVoice -> 1f
+                                    line.voiceType == "auto" && abs(line.pitch - 1f) < 0.001f && speakerProfile != null ->
+                                        speakerProfile.voicePitch
+                                    else -> line.pitch
+                                }
                                 val spd = if (rawSpd.isFinite()) rawSpd.coerceIn(0.5f, 2f) else 1f
                                 val pitch = if (rawPitch.isFinite()) rawPitch.coerceIn(0.5f, 2f) else 1f
                                 val srcLen = (rawEndIdx - startIdx).coerceAtLeast(1)
@@ -143,7 +149,7 @@ object AudioMixRenderer {
                                         deliveryContextRaw = line.deliveryContext
                                     )
                                 }
-                                val processed = if (deliveryPlan != null && pitchAdjusted.size > 64) {
+                                val processed = if (!line.audioHasBakedVoice && deliveryPlan != null && pitchAdjusted.size > 64) {
                                     VoiceDspProcessor.applyDeliveryDsp(pitchAdjusted, sr, deliveryPlan)
                                 } else {
                                     pitchAdjusted
@@ -328,38 +334,83 @@ object AudioMixRenderer {
     }
 
     /**
-     * Duration-preserving granular Hann overlap-add pitch shifter.
-     * Shifts harmonic pitch by `pitch` (0.5..2.0) while keeping output sample count identical
-     * to input so dialogue timing and lip-sync stay synchronized.
+     * Duration-preserving WSOLA (Waveform Similarity Overlap-Add) pitch shifter.
+     * Aligns each resampled Hann grain by normalized cross-correlation against the
+     * previous grain tail (±one glottal period) so harmonic speech keeps coherent phase
+     * without grain-rate subharmonic buzz or formant cancellation.
      */
     fun applyPitchShiftPcm(input: FloatArray, pitch: Float, sampleRate: Int = DEFAULT_SAMPLE_RATE): FloatArray {
         val p = if (pitch.isFinite()) pitch.coerceIn(0.5f, 2.0f) else 1f
         if (input.size < 64 || abs(p - 1f) < 0.02f) return input.copyOf()
 
         val sr = sampleRate.coerceIn(8000, 48000)
-        // Grain window ~32ms, always even and bounded to input length
-        val rawWin = (sr * 0.032f).toInt().coerceIn(64, 2048)
+        // Grain ~34ms (covers 2-3 glottal periods even for deep adult male voices ~80Hz)
+        val rawWin = (sr * 0.034f).toInt().coerceIn(64, 2048)
         val winSize = min(rawWin, (input.size / 2) * 2).coerceAtLeast(32)
         val hop = (winSize / 2).coerceAtLeast(16)
+        // Search tolerance ±12ms around nominal center to lock onto nearest pitch period
+        val maxSearch = ((sr * 0.012f).toInt()).coerceIn(8, hop)
+        val corrLen = min(hop, 160)
         val out = FloatArray(input.size)
         val norm = FloatArray(input.size)
         val window = FloatArray(winSize) { i ->
             (0.5 * (1.0 - kotlin.math.cos(2.0 * PI * i / (winSize - 1).coerceAtLeast(1)))).toFloat()
         }
 
+        fun readResampled(center: Float, j: Int, halfWin: Float): Float {
+            val srcPos = (center + (j - halfWin) * p).coerceIn(0f, input.lastIndex.toFloat())
+            val i0 = srcPos.toInt()
+            val frac = srcPos - i0
+            val s0 = input[i0]
+            val s1 = if (i0 + 1 in input.indices) input[i0 + 1] else s0
+            return s0 * (1f - frac) + s1 * frac
+        }
+
         var pos = 0
+        val halfWin = winSize * 0.5f
         while (pos < input.size) {
-            val halfWin = winSize * 0.5f
-            val grainCenter = pos.toFloat() + halfWin
+            val nominalCenter = pos.toFloat() + halfWin
+            var bestOffset = 0
+            if (pos > 0 && corrLen > 16) {
+                var bestScore = -1e9f
+                // Reference tail energy from already-accumulated output overlap
+                val refEnd = min(pos + corrLen, input.size)
+                val avail = refEnd - pos
+                if (avail > 16) {
+                    var refEnergy = 1e-6f
+                    for (k in 0 until avail) {
+                        val rv = if (norm[pos + k] > 1e-4f) out[pos + k] / norm[pos + k] else 0f
+                        refEnergy += rv * rv
+                    }
+                    // Coarse-to-fine search step keeps CPU fast on long 5-min drama renders
+                    val step = if (maxSearch > 96) 2 else 1
+                    var off = -maxSearch
+                    while (off <= maxSearch) {
+                        val candCenter = (nominalCenter + off).coerceIn(0f, input.lastIndex.toFloat())
+                        var dot = 0f
+                        var candEnergy = 1e-6f
+                        var k = 0
+                        while (k < avail) {
+                            val rv = if (norm[pos + k] > 1e-4f) out[pos + k] / norm[pos + k] else 0f
+                            val cv = readResampled(candCenter, k, halfWin)
+                            dot += rv * cv
+                            candEnergy += cv * cv
+                            k += 2
+                        }
+                        val score = dot / kotlin.math.sqrt(refEnergy * candEnergy)
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestOffset = off
+                        }
+                        off += step
+                    }
+                }
+            }
+            val grainCenter = (nominalCenter + bestOffset).coerceIn(0f, input.lastIndex.toFloat())
             for (j in 0 until winSize) {
                 val dstIdx = pos + j
                 if (dstIdx >= input.size) break
-                val srcPos = (grainCenter + (j - halfWin) * p).coerceIn(0f, input.lastIndex.toFloat())
-                val i0 = srcPos.toInt()
-                val frac = srcPos - i0
-                val s0 = input[i0]
-                val s1 = if (i0 + 1 in input.indices) input[i0 + 1] else s0
-                val sample = s0 * (1f - frac) + s1 * frac
+                val sample = readResampled(grainCenter, j, halfWin)
                 val w = window[j]
                 out[dstIdx] += sample * w
                 norm[dstIdx] += w

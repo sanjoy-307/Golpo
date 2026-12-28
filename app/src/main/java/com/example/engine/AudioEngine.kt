@@ -111,14 +111,41 @@ class TtsVoiceProvider(
                             }
                             utteranceId?.let { id -> pendingCallbacks.remove(id)?.invoke(false) }
                         }
+
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                            if (utteranceId == null || utteranceId == activeUtteranceId) {
+                                activeUtteranceId = null
+                                _isSpeaking.value = false
+                                sessionManager?.abandonFocus(FocusPurpose.TTS)
+                            }
+                            utteranceId?.let { id -> pendingCallbacks.remove(id)?.invoke(false) }
+                        }
                     })
 
+                    val installedCount = try {
+                        engine?.voices?.count { !it.isNetworkConnectionRequired } ?: 0
+                    } catch (_: Exception) {
+                        0
+                    }
+                    val engineName = try {
+                        engine?.defaultEngine.orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
                     val msg = when {
-                        hasBn -> "বাংলা ও ইংরেজি TTS প্রস্তুত"
+                        hasBn && installedCount >= 2 -> "বাংলা ও ইংরেজি TTS প্রস্তুত ($installedCount টি অফলাইন ভয়েস)"
+                        hasBn -> "বাংলা ও ইংরেজি TTS প্রস্তুত (ডিভাইসে মাত্র $installedCount টি ভয়েস প্যাক)"
                         hasEn -> "ইংরেজি TTS প্রস্তুত (ডিভাইসে বাংলা ভয়েস প্যাক নেই — রেকর্ড বা অডিও আপলোড করুন)"
                         else -> "ডিভাইসে TTS ভয়েস প্যাক পাওয়া যায়নি"
                     }
-                    _status.value = VoiceStatus(true, hasBn, hasEn, msg)
+                    _status.value = VoiceStatus(
+                        isReady = true,
+                        hasBanglaVoice = hasBn,
+                        hasEnglishVoice = hasEn,
+                        messageBn = msg,
+                        availableVoicesCount = installedCount,
+                        voiceEngineName = engineName
+                    )
                 } else {
                     _status.value = VoiceStatus(
                         isReady = false,
@@ -179,6 +206,26 @@ class TtsVoiceProvider(
     }
 
     override fun speakPreview(text: String, language: String, speed: Float, pitch: Float) {
+        speakPreviewInternal(text = text, language = language, speed = speed, pitch = pitch, plan = null)
+    }
+
+    override fun speakPreviewForPlan(text: String, language: String, plan: VoiceDeliveryPlan) {
+        speakPreviewInternal(
+            text = text,
+            language = language,
+            speed = plan.effectiveSpeed,
+            pitch = plan.effectivePitch,
+            plan = plan
+        )
+    }
+
+    private fun speakPreviewInternal(
+        text: String,
+        language: String,
+        speed: Float,
+        pitch: Float,
+        plan: VoiceDeliveryPlan?
+    ) {
         val engine = tts ?: return
         if (!_status.value.isReady || text.isBlank()) return
         if (sessionManager?.isCallActive() == true) {
@@ -204,13 +251,23 @@ class TtsVoiceProvider(
                 acquiredFocus = true
             }
             engine.language = locale
-            engine.setSpeechRate(speed.coerceIn(0.5f, 2.0f))
-            engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
+            if (plan != null) {
+                selectVoiceForCharacter(locale, plan.profile)
+            }
+            val normalizedText = VoiceTextNormalizer.normalizeForTts(
+                raw = text,
+                language = language,
+                emotion = plan?.emotion ?: VoiceEmotion.NORMAL
+            ).ifBlank { text }
+            val appliedRate = if (plan != null) speed.coerceIn(0.76f, 1.30f) else speed.coerceIn(0.5f, 2.0f)
+            val appliedPitch = if (plan != null) pitch.coerceIn(0.80f, 1.32f) else pitch.coerceIn(0.5f, 2.0f)
+            engine.setSpeechRate(appliedRate)
+            engine.setPitch(appliedPitch)
             val uttId = "preview_${UUID.randomUUID()}"
             activeUtteranceId = uttId
             // Mark speaking synchronously BEFORE async binder call to prevent mic echo window
             _isSpeaking.value = true
-            val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, uttId)
+            val res = engine.speak(normalizedText, TextToSpeech.QUEUE_FLUSH, null, uttId)
             if (res == TextToSpeech.ERROR) {
                 if (activeUtteranceId == uttId) {
                     activeUtteranceId = null
@@ -247,6 +304,29 @@ class TtsVoiceProvider(
         speed: Float,
         pitch: Float,
         outputFile: File
+    ): Result<Float> = synthesizeToWavInternal(text, language, speed, pitch, outputFile, plan = null)
+
+    override suspend fun synthesizeToWavForPlan(
+        text: String,
+        language: String,
+        plan: VoiceDeliveryPlan,
+        outputFile: File
+    ): Result<Float> = synthesizeToWavInternal(
+        text = text,
+        language = language,
+        speed = plan.effectiveSpeed,
+        pitch = plan.effectivePitch,
+        outputFile = outputFile,
+        plan = plan
+    )
+
+    private suspend fun synthesizeToWavInternal(
+        text: String,
+        language: String,
+        speed: Float,
+        pitch: Float,
+        outputFile: File,
+        plan: VoiceDeliveryPlan?
     ): Result<Float> {
         val engine = tts
         if (engine == null || !_status.value.isReady) {
@@ -268,18 +348,29 @@ class TtsVoiceProvider(
                     IllegalStateException("ডিভাইসে $langLabel TTS ভয়েস প্যাক ইনস্টল নেই। Settings → Text-to-Speech থেকে ভাষা ডাউনলোড করুন অথবা নিজে রেকর্ড করুন।")
                 )
             }
-            // Stop any colliding speakPreview before synthesizing offline WAV
+            // Stop any colliding speakPreview before synthesizing offline WAV and abandon TTS focus cleanly
             if (_isSpeaking.value) {
                 try { engine.stop() } catch (_: Exception) {}
                 activeUtteranceId = null
                 _isSpeaking.value = false
+                sessionManager?.abandonFocus(FocusPurpose.TTS)
             }
             engine.language = locale
-            engine.setSpeechRate(speed.coerceIn(0.5f, 2.0f))
-            engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
+            if (plan != null) {
+                selectVoiceForCharacter(locale, plan.profile)
+            }
+            val normalizedText = VoiceTextNormalizer.normalizeForTts(
+                raw = text,
+                language = language,
+                emotion = plan?.emotion ?: VoiceEmotion.NORMAL
+            ).ifBlank { text }
+            val appliedRate = if (plan != null) speed.coerceIn(0.76f, 1.30f) else speed.coerceIn(0.5f, 2.0f)
+            val appliedPitch = if (plan != null) pitch.coerceIn(0.80f, 1.32f) else pitch.coerceIn(0.5f, 2.0f)
+            engine.setSpeechRate(appliedRate)
+            engine.setPitch(appliedPitch)
 
             val utteranceId = "synth_${UUID.randomUUID()}"
-            val timeoutMs = computeSynthesisTimeoutMs(text.length)
+            val timeoutMs = computeSynthesisTimeoutMs(normalizedText.length)
             val ok = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
                 suspendCancellableCoroutine { cont ->
                     pendingCallbacks[utteranceId] = { success ->
@@ -287,7 +378,7 @@ class TtsVoiceProvider(
                     }
                     cont.invokeOnCancellation { pendingCallbacks.remove(utteranceId) }
                     val params = Bundle()
-                    val statusCode = engine.synthesizeToFile(text, params, outputFile, utteranceId)
+                    val statusCode = engine.synthesizeToFile(normalizedText, params, outputFile, utteranceId)
                     if (statusCode != TextToSpeech.SUCCESS) {
                         pendingCallbacks.remove(utteranceId)
                         if (cont.isActive) cont.resume(false)
@@ -295,7 +386,10 @@ class TtsVoiceProvider(
                 }
             } ?: false
             if (ok && outputFile.exists() && outputFile.length() > 44L) {
-                val durSec = estimateWavDurationSec(outputFile)
+                val dspDur = if (plan != null) {
+                    VoiceDspProcessor.applyDeliveryDspToWavFile(outputFile, plan).getOrNull()
+                } else null
+                val durSec = dspDur ?: estimateWavDurationSec(outputFile)
                 Result.success(durSec.coerceAtLeast(0.5f))
             } else {
                 pendingCallbacks.remove(utteranceId)
@@ -310,7 +404,7 @@ class TtsVoiceProvider(
 
     internal fun parseWavDurationFromHeader(file: File): Float? = try {
         if (!file.exists() || file.length() < 44L) return null
-        val header = ByteArray(minOf(file.length(), 4096L).toInt())
+        val header = ByteArray(minOf(file.length(), 65536L).toInt())
         file.inputStream().use { it.read(header) }
         if (String(header, 0, 4, Charsets.US_ASCII) != "RIFF" ||
             String(header, 8, 4, Charsets.US_ASCII) != "WAVE"

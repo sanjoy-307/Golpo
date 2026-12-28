@@ -1,7 +1,7 @@
+# IDE & Gradle
 *.iml
-.gradle
-.kotlin
-/local.properties
+.gradle/
+.kotlin/
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml
@@ -9,11 +9,42 @@
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 .DS_Store
+
+# Build outputs
 /build
+/app/build
+/dist/
+/.build-outputs/
 /captures
 .externalNativeBuild
 .cxx
+.android-preview/
+
+# Secrets & Keystores (NEVER commit secrets or release keystores)
 local.properties
 .env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pem
 debug.keystore
-.android-preview/
+
+# Heavy generated demo videos & validation artifacts (~480 MiB total)
+# Track metadata index in docs/DEMO_VIDEO_INDEX.md + docs/demo_720_manifest.json instead.
+*.mp4
+campaign_720/
+demo_videos/
+demo_videos_52/
+demo_videos_motion/
+reference_capability_test/
+quality_test_4min/
+host_forensics/
+real_device_candidate/
+deep_audit/
+demo_validation/
+
+# OS / temp
+*.log
+*.tmp

@@ -221,12 +221,46 @@ object SeriesContinuityBuilder {
         isStandalone = false
     )
 
-    fun initializeEpisode1Series(project: CartoonProject): SeriesInfo = initializeEpisode1Series(
-        seriesTitle = project.title.ifBlank { project.name },
-        worldBible = "মূল লোকেশনসমূহ: ${project.scenes.map { Catalogs.locationLabel(it.locationId) }.distinct().joinToString(", ")}।",
-        unresolvedThreads = emptyList(),
-        hasCliffhanger = project.scenes.any { it.sceneRole == "cliffhanger" }
-    )
+    fun initializeEpisode1Series(project: CartoonProject): SeriesInfo {
+        val locs = project.scenes.map { it.locationId }.distinct()
+        val props = project.scenes.flatMap { it.props }.distinct().take(16)
+        val ending = project.moralOrEnding.ifBlank { project.scenes.lastOrNull()?.combinedText.orEmpty() }.take(220)
+        return initializeEpisode1Series(
+            seriesTitle = project.title.ifBlank { project.name },
+            worldBible = "মূল লোকেশনসমূহ: ${locs.joinToString(", ") { Catalogs.locationLabel(it) }}।",
+            unresolvedThreads = if (project.scenes.any { it.sceneRole == "cliffhanger" }) {
+                listOf(project.scenes.lastOrNull()?.title?.ifBlank { "অসমাপ্ত রহস্য" } ?: "অসমাপ্ত রহস্য")
+            } else emptyList(),
+            hasCliffhanger = project.scenes.any { it.sceneRole == "cliffhanger" }
+        ).copy(
+            lockedCharacterIds = project.characters.map { it.id },
+            relationships = inferRelationships(project.characters),
+            importantObjects = props,
+            locationsVisited = locs,
+            previousEndingSummary = ending,
+            timelineNote = "পর্ব ১ সম্পন্ন (${project.scenes.size} দৃশ্য, ${project.totalDurationSec.toInt()} সেকেন্ড)"
+        )
+    }
+
+    private fun inferRelationships(chars: List<CharacterProfile>): List<String> {
+        if (chars.size < 2) return emptyList()
+        return buildList {
+            for (i in 0 until chars.size) {
+                for (j in i + 1 until chars.size) {
+                    val a = chars[i]
+                    val b = chars[j]
+                    val pairDesc = when {
+                        a.personality.contains("দাদু") || b.personality.contains("দাদু") -> "${a.name} ↔ ${b.name} (পরিবার/প্রবীণ)"
+                        a.name.contains("শিক্ষক") || b.name.contains("শিক্ষক") -> "${a.name} ↔ ${b.name} (শিক্ষক-ছাত্র)"
+                        a.age < 15 && b.age < 15 -> "${a.name} ↔ ${b.name} (বন্ধু/ভাইবোন)"
+                        else -> null
+                    }
+                    if (pairDesc != null) add(pairDesc)
+                    if (size >= 8) return@buildList
+                }
+            }
+        }
+    }
 
     fun buildNextEpisodeInfo(
         previousEpisode: CartoonProject,
@@ -239,15 +273,22 @@ object SeriesContinuityBuilder {
         val seriesTitle = prevSeries?.seriesTitle?.takeIf { it.isNotBlank() }
             ?: previousEpisode.title.ifBlank { previousEpisode.name }
         val nextEpNum = (prevSeries?.episodeNumber ?: 1) + 1
+        val prevEnding = previousEpisode.moralOrEnding.ifBlank {
+            previousEpisode.scenes.lastOrNull()?.combinedText.orEmpty()
+        }.take(240)
         val prevSummary = buildString {
             append("পর্ব ${prevSeries?.episodeNumber ?: 1}: ")
             append(previousEpisode.concept.ifBlank { previousEpisode.title.ifBlank { previousEpisode.name } })
-            if (previousEpisode.moralOrEnding.isNotBlank()) {
-                append(" | শেষে: ").append(previousEpisode.moralOrEnding.take(180))
+            if (prevEnding.isNotBlank()) {
+                append(" | শেষে: ").append(prevEnding.take(180))
             }
         }.trim()
+        val combinedLocs = (prevSeries?.locationsVisited.orEmpty() + previousEpisode.scenes.map { it.locationId }).distinct().take(20)
+        val combinedProps = (prevSeries?.importantObjects.orEmpty() + previousEpisode.scenes.flatMap { it.props }).distinct().take(16)
+        val combinedRels = (prevSeries?.relationships.orEmpty() + inferRelationships(previousEpisode.characters)).distinct().take(12)
+        val lockedIds = (prevSeries?.lockedCharacterIds.orEmpty() + previousEpisode.characters.map { it.id }).distinct().take(20)
         val worldBible = prevSeries?.worldBible?.takeIf { it.isNotBlank() }
-            ?: "মূল লোকেশনসমূহ: ${previousEpisode.scenes.map { Catalogs.locationLabel(it.locationId) }.distinct().joinToString(", ")}।"
+            ?: "মূল লোকেশনসমূহ: ${combinedLocs.joinToString(", ") { Catalogs.locationLabel(it) }}।"
         val remainingThreads = (prevSeries?.unresolvedThreads.orEmpty()
             .filterNot { it in resolvedThreads } + newThreads)
             .map { it.trim() }
@@ -263,7 +304,13 @@ object SeriesContinuityBuilder {
             unresolvedThreads = remainingThreads,
             worldBible = worldBible.take(600),
             storyArcStage = newArcStage,
-            isStandalone = false
+            isStandalone = false,
+            lockedCharacterIds = lockedIds,
+            relationships = combinedRels,
+            importantObjects = combinedProps,
+            locationsVisited = combinedLocs,
+            previousEndingSummary = prevEnding,
+            timelineNote = "পর্ব ${nextEpNum - 1}-এর পরের সরাসরি ঘটনা (মোট পর্ব: $nextEpNum)"
         )
     }
 
@@ -309,16 +356,31 @@ object SeriesContinuityBuilder {
     /** Renders a compact Bangla/English continuity brief suitable for prompt injection. */
     fun formatContinuityBrief(previousEpisode: CartoonProject): String {
         val info = buildNextEpisodeInfo(previousEpisode)
-        val chars = previousEpisode.characters.joinToString("\n") { "- ${it.consistencySummary} [voice=${it.voiceType}, pitch=${it.voicePitch}]" }
+        val chars = previousEpisode.characters.joinToString("\n") {
+            "- ${it.consistencySummary} [id=${it.id}, voiceType=${it.voiceType}, voiceId=${it.voiceId}, pitch=${it.voicePitch}, speed=${it.voiceSpeed}, personality=${it.personality}]"
+        }
         return buildString {
             appendLine("SERIES CONTINUITY BIBLE — ${info.seriesTitle} (Episode ${info.episodeNumber})")
             appendLine("Previous Episode (${info.previousEpisodeId}): ${info.previousEpisodeSummary}")
+            if (info.previousEndingSummary.isNotBlank()) {
+                appendLine("Previous Ending Scene/Situation: ${info.previousEndingSummary}")
+            }
+            if (info.timelineNote.isNotBlank()) appendLine("Timeline: ${info.timelineNote}")
             appendLine("World Bible: ${info.worldBible}")
+            if (info.locationsVisited.isNotEmpty()) {
+                appendLine("Locations Already Established: ${info.locationsVisited.joinToString(", ")}")
+            }
+            if (info.importantObjects.isNotEmpty()) {
+                appendLine("Important Objects/Props: ${info.importantObjects.joinToString(", ")}")
+            }
+            if (info.relationships.isNotEmpty()) {
+                appendLine("Relationships: ${info.relationships.joinToString(" | ")}")
+            }
             if (info.unresolvedThreads.isNotEmpty()) {
                 appendLine("Unresolved Story Threads to Continue:")
                 info.unresolvedThreads.forEach { appendLine("  * $it") }
             }
-            appendLine("Locked Recurring Characters (keep appearance & voice identical; new characters are welcome):")
+            appendLine("LOCKED RECURRING CHARACTERS (USE EXACT SAME NAMES, APPEARANCE, OUTFIT, COLORS, PERSONALITY & VOICES):")
             appendLine(chars)
         }.trim()
     }

@@ -35,6 +35,7 @@ object StoryPlanBuilder {
                 accessories = ch.accessories,
                 handItem = ch.handItem,
                 voiceType = ch.voiceType,
+                voiceId = ch.voiceId,
                 voicePitch = ch.voicePitch,
                 voiceSpeed = ch.voiceSpeed,
                 personality = ch.personality
@@ -99,12 +100,34 @@ object StoryPlanBuilder {
                 "FLASHBACK_EXPLICIT_ROLE",
                 "LOCATION_BACKGROUND_MATCH"
             ),
-            productionFormat = project.settings.productionFormat
+            productionFormat = project.settings.productionFormat.takeIf { it != "normal" && it.isNotBlank() }
+                ?: project.aiConfig?.productionFormat?.takeIf { it.isNotBlank() }
+                ?: "normal",
+            storyEnding = project.aiConfig?.storyEnding ?: "ai_decide"
         )
     }
 
-    fun lockProject(project: CartoonProject): CartoonProject =
-        project.copy(storyPlan = buildLockedPlan(project, isLocked = true))
+    fun lockProject(project: CartoonProject): CartoonProject {
+        val usedVoiceIds = mutableSetOf<String>()
+        val normalizedChars = project.characters.map { ch ->
+            val vid = VoiceProfileResolver.resolveUniqueVoiceId(ch, usedVoiceIds)
+            usedVoiceIds += vid
+            if (ch.voiceId.isBlank()) ch.copy(voiceId = vid) else ch
+        }
+        val charById = normalizedChars.associateBy { it.id }
+        val normalizedScenes = project.scenes.map { sc ->
+            sc.copy(
+                dialogues = sc.dialogues.map { dl ->
+                    val spk = charById[dl.speakerId]
+                    if (dl.voiceId.isBlank() && spk != null) {
+                        dl.copy(voiceId = spk.voiceId)
+                    } else dl
+                }
+            )
+        }
+        val normalized = project.copy(characters = normalizedChars, scenes = normalizedScenes)
+        return normalized.copy(storyPlan = buildLockedPlan(normalized, isLocked = true))
+    }
 }
 
 data class ConsistencyCategoryScore(
@@ -180,11 +203,14 @@ object StoryConsistencyAuditor {
             if (actual.accessories.toSet() != spec.accessories.toSet()) {
                 issues += "চরিত্র '${spec.name}'-এর অনুষঙ্গ (accessories) বদলে গেছে।"
             }
-            if (actual.voiceType != spec.voiceType ||
+            if (actual.voiceId.isBlank()) {
+                issues += "চরিত্র '${spec.name}'-এর কণ্ঠের voiceId ফাঁকা।"
+            } else if (actual.voiceType != spec.voiceType ||
+                (spec.voiceId.isNotBlank() && actual.voiceId != spec.voiceId) ||
                 abs(actual.voicePitch - spec.voicePitch) > 0.12f ||
                 abs(actual.voiceSpeed - spec.voiceSpeed) > 0.15f
             ) {
-                issues += "চরিত্র '${spec.name}'-এর কণ্ঠ (${spec.voiceType}) StoryPlan থেকে বদলে গেছে (${actual.voiceType})।"
+                issues += "চরিত্র '${spec.name}'-এর কণ্ঠ (${spec.voiceType}/${spec.voiceId}) StoryPlan থেকে বদলে গেছে (${actual.voiceType}/${actual.voiceId})।"
             }
         }
 
@@ -285,13 +311,27 @@ object StoryConsistencyAuditor {
             }
         }
 
-        // Enforce unique per-character voiceId so two characters never share an identical locked voice
+        // Enforce unique per-character voiceId AND detectable acoustic separation across cast
         val seenVoiceIds = mutableMapOf<String, String>()
+        val resolvedProfiles = project.characters.map { VoiceProfileResolver.resolveProfile(it) }
         project.characters.forEach { ch ->
             if (ch.voiceId.isNotBlank()) {
                 val prevName = seenVoiceIds.put(ch.voiceId, ch.name)
                 if (prevName != null) {
                     voiceIssues += "ডুপ্লিকেট voiceId '${ch.voiceId}' ($prevName এবং ${ch.name}) — প্রতিটি চরিত্রের আলাদা কণ্ঠ ID থাকতে হবে।"
+                }
+            }
+        }
+        for (i in resolvedProfiles.indices) {
+            for (j in i + 1 until resolvedProfiles.size) {
+                val a = resolvedProfiles[i]
+                val b = resolvedProfiles[j]
+                if (a.ageBand == b.ageBand &&
+                    abs(a.pitch - b.pitch) < 0.05f &&
+                    abs(a.speed - b.speed) < 0.05f &&
+                    abs(a.toneWarmth - b.toneWarmth) < 0.18f
+                ) {
+                    voiceIssues += "কণ্ঠ ওভারল্যাপ: '${a.characterName}' ও '${b.characterName}' একই বয়স/লিঙ্গ ও প্রায় অভিন্ন কণ্ঠ প্রোফাইল শেয়ার করছে।"
                 }
             }
         }
@@ -368,6 +408,10 @@ object StoryConsistencyAuditor {
                         voiceIssues += "দৃশ্য ${sc.sceneNumber}: '${spk.name}'-এর লক করা কণ্ঠ (${spk.voiceId}) ≠ সংলাপের voiceId (${dl.voiceId})।"
                         voOk = false; scIssues += "VOICE_ID_MISMATCH"
                     }
+                    if (dl.voiceId.isBlank() && spk.voiceId.isNotBlank()) {
+                        voiceIssues += "দৃশ্য ${sc.sceneNumber}: সংলাপে '${spk.name}'-এর voiceId যুক্ত নেই।"
+                        voOk = false; scIssues += "MISSING_DIALOGUE_VOICE_ID"
+                    }
                     // Demographic ↔ voice identity accuracy across all 12 age/gender bands
                     val band = VoiceProfileResolver.resolveAgeBand(spk)
                     val isChildBand = band in setOf(
@@ -376,10 +420,14 @@ object StoryConsistencyAuditor {
                     )
                     val isElderBand = band in setOf(VoiceAgeBand.ELDER_MAN, VoiceAgeBand.ELDER_WOMAN)
                     val isMaleBand = band in setOf(
-                        VoiceAgeBand.TEEN_BOY, VoiceAgeBand.YOUNG_MAN, VoiceAgeBand.MIDDLE_AGED_MAN
+                        VoiceAgeBand.YOUNG_BOY, VoiceAgeBand.OLDER_BOY,
+                        VoiceAgeBand.TEEN_BOY, VoiceAgeBand.YOUNG_MAN, VoiceAgeBand.MIDDLE_AGED_MAN,
+                        VoiceAgeBand.ELDER_MAN
                     )
                     val isFemaleBand = band in setOf(
-                        VoiceAgeBand.TEEN_GIRL, VoiceAgeBand.YOUNG_WOMAN, VoiceAgeBand.MIDDLE_AGED_WOMAN
+                        VoiceAgeBand.YOUNG_GIRL, VoiceAgeBand.OLDER_GIRL,
+                        VoiceAgeBand.TEEN_GIRL, VoiceAgeBand.YOUNG_WOMAN, VoiceAgeBand.MIDDLE_AGED_WOMAN,
+                        VoiceAgeBand.ELDER_WOMAN
                     )
                     if (isChildBand && spk.voiceType == "elder") {
                         voiceIssues += "দৃশ্য ${sc.sceneNumber}: শিশু চরিত্র '${spk.name}' (${band.labelBn})-এ বয়স্ক কণ্ঠ (elder) ব্যবহার করা হয়েছে।"
@@ -390,12 +438,16 @@ object StoryConsistencyAuditor {
                         voOk = false; scIssues += "VOICE_AGE_MISMATCH"
                     }
                     if (isMaleBand && spk.voiceType == "female") {
-                        voiceIssues += "দৃশ্য ${sc.sceneNumber}: পুরুষ চরিত্র '${spk.name}' (${band.labelBn})-এ নারী কণ্ঠ (female) ব্যবহার করা হয়েছে।"
+                        voiceIssues += "দৃশ্য ${sc.sceneNumber}: পুরুষ/ছেলে চরিত্র '${spk.name}' (${band.labelBn})-এ নারী কণ্ঠ (female) ব্যবহার করা হয়েছে।"
                         voOk = false; scIssues += "VOICE_GENDER_MISMATCH"
                     }
                     if (isFemaleBand && spk.voiceType == "male") {
-                        voiceIssues += "দৃশ্য ${sc.sceneNumber}: নারী চরিত্র '${spk.name}' (${band.labelBn})-এ পুরুষ কণ্ঠ (male) ব্যবহার করা হয়েছে।"
+                        voiceIssues += "দৃশ্য ${sc.sceneNumber}: নারী/মেয়ে চরিত্র '${spk.name}' (${band.labelBn})-এ পুরুষ কণ্ঠ (male) ব্যবহার করা হয়েছে।"
                         voOk = false; scIssues += "VOICE_GENDER_MISMATCH"
+                    }
+                    if (spk.voiceId.isBlank()) {
+                        voiceIssues += "দৃশ্য ${sc.sceneNumber}: চরিত্র '${spk.name}'-এর voiceId ফাঁকা।"
+                        voOk = false; scIssues += "MISSING_VOICE_ID"
                     }
                 }
                 if (dl.text.isBlank() && sc.narrationMode != "silent_visual") {
@@ -413,8 +465,13 @@ object StoryConsistencyAuditor {
                     bgOk = false; vOk = false; scIssues += "LOCATION_MISMATCH"
                 }
             }
-            if (cue.suggestedMood == "rain" && sc.moodId != "rain") {
+            val isIndoorLoc = sc.locationId in com.example.domain.Catalogs.indoorLocationIds
+            if (!isIndoorLoc && cue.suggestedMood == "rain" && sc.moodId != "rain") {
                 sceneryIssues += "দৃশ্য ${sc.sceneNumber}: বর্ণনায় বৃষ্টি আছে কিন্তু moodId='${sc.moodId}'।"
+                bgOk = false; vOk = false; scIssues += "WEATHER_MISMATCH"
+            }
+            if (!isIndoorLoc && cue.suggestedMood == "snow" && sc.moodId != "snow") {
+                sceneryIssues += "দৃশ্য ${sc.sceneNumber}: বর্ণনায় তুষারপাত আছে কিন্তু moodId='${sc.moodId}'।"
                 bgOk = false; vOk = false; scIssues += "WEATHER_MISMATCH"
             }
             if (cue.suggestedTimeOfDay == "night" && sc.moodId in setOf("morning", "noon") && sc.lighting !in setOf("night_glow", "dramatic")) {
@@ -425,12 +482,10 @@ object StoryConsistencyAuditor {
                 sceneryIssues += "দৃশ্য ${sc.sceneNumber}: বর্ণনায় সকাল আছে কিন্তু দৃশ্য 'night'।"
                 bgOk = false; vOk = false; scIssues += "TIME_MISMATCH"
             }
-            if (sc.moodId == "rain" && sc.locationId in setOf("room", "office", "classroom")) {
-                // Renderer suppresses rain indoors; flag if narration expects outdoor rain
-                if (cue.suggestedMood == "rain") {
-                    sceneryIssues += "দৃশ্য ${sc.sceneNumber}: বাইরের বৃষ্টির বর্ণনা ঘরের ভেতর ('${sc.locationId}') রেন্ডার হচ্ছে।"
-                    bgOk = false; vOk = false; scIssues += "INDOOR_RAIN_CONTRADICTION"
-                }
+            if ((sc.moodId == "rain" || sc.moodId == "snow") && isIndoorLoc) {
+                // Renderer suppresses weather indoors; flag if rain/snow mood is wrongly placed inside
+                sceneryIssues += "দৃশ্য ${sc.sceneNumber}: বাইরের আবহাওয়া ('${sc.moodId}') ঘরের ভেতর ('${sc.locationId}') রেন্ডার হচ্ছে।"
+                bgOk = false; vOk = false; scIssues += "INDOOR_WEATHER_CONTRADICTION"
             }
             // Required visible props (e.g., cake, door_mystery)
             val missingProps = cue.requiredStrictProps.filter { it !in sc.props }
@@ -449,7 +504,8 @@ object StoryConsistencyAuditor {
                     "laugh", "smile", "dance" -> primaryAct == "cry" || primaryAct == "angry"
                     else -> false
                 }
-                val doorOpeningMismatch = cue.isDoorOpening && "door_mystery" !in sc.props && sc.locationId !in setOf("portal", "room")
+                val hasOpenDoorAnim = primaryAct == "open_door" || sc.charPoses.values.any { it == "open_door" }
+                val doorOpeningMismatch = cue.isDoorOpening && !hasOpenDoorAnim && "door_mystery" !in sc.props && sc.locationId !in setOf("portal", "room")
                 if (directContradiction || doorOpeningMismatch || (!anyPoseMatches && cue.isStrictAction)) {
                     actionIssues += "দৃশ্য ${sc.sceneNumber}: বর্ণনার কাজ '${cue.suggestedAction}' কিন্তু দৃশ্যের action='$primaryAct'।"
                     actOk = false; vOk = false; scIssues += "ACTION_MISMATCH"
@@ -600,7 +656,7 @@ object StoryConsistencyAuditor {
             setOf("village", "vroad", "river", "tree", "rangpur", "barishal", "rajshahi", "sylhet", "porch", "mymen"),
             setOf("school", "classroom"),
             setOf("city", "croad", "dhaka", "traffic", "rooftop", "office", "market"),
-            setOf("room", "porch"),
+            setOf("room", "porch") + com.example.domain.Catalogs.indoorLocationIds,
             setOf("sundarban", "bandarban", "tree", "ctg"),
             setOf("space", "observatory"),
             setOf("lab", "classroom"),

@@ -14,7 +14,10 @@ import com.example.domain.newId
 object ScriptParser {
     private val metaPoseRegex = Regex("^([^:：(（]{1,30})[(（]([^)）]*)[)）]\\s*([:：])\\s*(.*)$")
     private val speakerRegex = Regex("^([^:：]{1,30})[:：]\\s*(.*)$")
-    private val validEmotions = setOf("neutral", "happy", "sad", "angry", "surprise", "excited", "calm")
+    private val validEmotions = setOf(
+        "neutral", "happy", "sad", "angry", "fear", "surprise", "excited",
+        "nervous", "serious", "emotional", "whisper", "shouting", "crying", "laughing", "calm", "funny", "scared"
+    )
 
     fun parseIntoProject(project: CartoonProject, scriptText: String): CartoonProject {
         val chars = project.characters.ifEmpty { listOf(Catalogs.readyCharacters[0].copy(id = newId("ch"))) }
@@ -115,6 +118,8 @@ object ScriptParser {
                     speakerId = speaker.id,
                     text = finalText,
                     emotion = mappedEmotion ?: "neutral",
+                    voiceType = speaker.voiceType,
+                    voiceId = speaker.voiceId,
                     speed = speaker.voiceSpeed,
                     pitch = speaker.voicePitch
                 )

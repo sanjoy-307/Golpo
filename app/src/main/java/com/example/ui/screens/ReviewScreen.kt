@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -75,7 +76,9 @@ fun ReviewScreen(
     onRunQualityCheck: () -> Unit = {},
     onRegenerateBackground: (Int) -> Unit = {},
     onRegenerateCharacterLook: (String) -> Unit = {},
-    onRegenerateCharacterVoice: (String) -> Unit = {}
+    onRegenerateCharacterVoice: (String) -> Unit = {},
+    directorSummary: String = "",
+    onSaveStory: () -> Unit = {}
 ) {
     var regenIndex by remember { mutableStateOf<Int?>(null) }
     var regenInstruction by remember { mutableStateOf("") }
@@ -121,6 +124,17 @@ fun ReviewScreen(
                         InfoPill("${project.scenes.size} দৃশ্য")
                         InfoPill("${project.characters.size} চরিত্র")
                         InfoPill(formatSecondsBn(project.totalDurationSec))
+                        project.series?.takeIf { !it.isStandalone }?.let { ser ->
+                            InfoPill("পর্ব ${ser.episodeNumber} • ধারাবাহিক")
+                        }
+                    }
+                    if (directorSummary.isNotBlank()) {
+                        Text(
+                            text = "AI ডিরেক্টর: $directorSummary",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.testTag("review_director_summary")
+                        )
                     }
                     if (project.fullStory.isNotBlank()) {
                         Text(
@@ -300,16 +314,16 @@ fun ReviewScreen(
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = onPreview,
+                    OutlinedButton(
+                        onClick = onSaveStory,
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp)
-                            .testTag("review_preview_button")
+                            .testTag("review_save_story_button")
                     ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Icon(Icons.Filled.Save, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("প্রিভিউ দেখুন")
+                        Text("SAVE STORY", fontWeight = FontWeight.Bold)
                     }
                     Button(
                         onClick = onExport,
@@ -320,8 +334,19 @@ fun ReviewScreen(
                     ) {
                         Icon(Icons.Filled.FileDownload, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("এক্সপোর্ট")
+                        Text("SAVE VIDEO", fontWeight = FontWeight.Bold)
                     }
+                }
+                Button(
+                    onClick = onPreview,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("review_preview_button")
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("প্রিভিউ দেখুন")
                 }
                 Spacer(Modifier.height(20.dp))
             }

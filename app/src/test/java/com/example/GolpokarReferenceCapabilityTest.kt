@@ -623,7 +623,7 @@ class GolpokarReferenceCapabilityTest {
         val totalFrames = kotlin.math.round(totalDur * fps).toInt().coerceAtLeast(fps)
         val ffmpegCmd = listOf(
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "${w}x${h}", "-r", fps.toString(), "-i", "-",
+            "-f", "rawvideo", "-pix_fmt", "bgra", "-s", "${w}x${h}", "-r", fps.toString(), "-i", "-",
             "-i", wavFile.absolutePath,
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-crf", "24",
             "-c:a", "aac", "-b:a", "128k",

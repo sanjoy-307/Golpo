@@ -38,7 +38,7 @@ object AdvancedStoryRenderer {
     }
 
     fun isIndoorWorld(loc: String): Boolean =
-        loc == "room" || loc == "office" || loc == "lab" || loc == "classroom" || loc == "portal" || loc == "underground"
+        loc in com.example.domain.Catalogs.indoorLocationIds
 
     fun drawWorldBackground(
         canvas: Canvas,
@@ -105,11 +105,35 @@ object AdvancedStoryRenderer {
                 canvas.drawRect(0f, horizon, w, h, paint)
                 paint.color = Color.parseColor("#B0855A")
                 canvas.drawRect(0f, horizon - 12f, w, horizon + 4f, paint)
-                // Big presentation board frame
+                // Big presentation board frame + chalk tray
                 paint.color = Color.parseColor("#3E2723")
                 canvas.drawRoundRect(RectF(w * 0.12f, h * 0.11f, w * 0.88f, h * 0.50f), 14f, 14f, paint)
-                paint.color = Color.parseColor("#1B3B4B")
+                paint.color = Color.parseColor("#1D4B43")
                 canvas.drawRoundRect(RectF(w * 0.14f, h * 0.13f, w * 0.86f, h * 0.48f), 10f, 10f, paint)
+                // Chalk tray & chalk sticks
+                paint.color = Color.parseColor("#5D4037")
+                canvas.drawRect(w * 0.14f, h * 0.48f, w * 0.86f, h * 0.505f, paint)
+                paint.color = Color.WHITE
+                canvas.drawRect(w * 0.24f, h * 0.472f, w * 0.30f, h * 0.482f, paint)
+                paint.color = Color.parseColor("#FFE082")
+                canvas.drawRect(w * 0.32f, h * 0.472f, w * 0.37f, h * 0.482f, paint)
+                // Subtle chalk diagram & ruled lesson lines so board feels alive
+                paint.color = Color.argb(120, 235, 248, 245)
+                paint.strokeWidth = 3f
+                canvas.drawLine(w * 0.18f, h * 0.20f, w * 0.46f, h * 0.20f, paint)
+                canvas.drawLine(w * 0.18f, h * 0.26f, w * 0.42f, h * 0.26f, paint)
+                canvas.drawLine(w * 0.18f, h * 0.32f, w * 0.38f, h * 0.32f, paint)
+                canvas.drawLine(w * 0.18f, h * 0.38f, w * 0.44f, h * 0.38f, paint)
+                // Simple sun/orbit educational sketch on right of board
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 2.6f
+                paint.color = Color.argb(135, 255, 230, 140)
+                canvas.drawCircle(w * 0.68f, h * 0.30f, min(w, h) * 0.08f, paint)
+                paint.color = Color.argb(115, 165, 235, 255)
+                canvas.drawOval(RectF(w * 0.58f, h * 0.26f, w * 0.78f, h * 0.34f), paint)
+                paint.style = Paint.Style.FILL
+                paint.color = Color.argb(190, 255, 215, 100)
+                canvas.drawCircle(w * 0.68f, h * 0.30f, min(w, h) * 0.028f, paint)
                 // Subtle overhead projector silhouette
                 paint.color = Color.parseColor("#2C3E50")
                 canvas.drawRect(w * 0.49f, 0f, w * 0.51f, h * 0.06f, paint)
@@ -278,6 +302,183 @@ object AdvancedStoryRenderer {
                 canvas.drawRect(domeCx - domeR * 0.16f, horizon - domeR * 0.86f, domeCx + domeR * 0.16f, horizon - domeR * 0.15f, paint)
                 return true
             }
+
+            "desert" -> {
+                // Distant pyramid silhouettes & rolling golden dunes
+                val duneFar = Path().apply {
+                    moveTo(0f, horizon + 12f)
+                    quadTo(w * 0.25f, horizon - h * 0.12f, w * 0.55f, horizon + 4f)
+                    quadTo(w * 0.82f, horizon - h * 0.10f, w, horizon + 16f)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                paint.color = if (isNight) Color.parseColor("#7D6344") else Color.parseColor("#DFAD65")
+                canvas.drawPath(duneFar, paint)
+                // Pyramids
+                paint.color = if (isNight) Color.parseColor("#614B35") else Color.parseColor("#C9924A")
+                val py1 = Path().apply { moveTo(w * 0.16f, horizon + 8f); lineTo(w * 0.28f, horizon - h * 0.20f); lineTo(w * 0.40f, horizon + 8f); close() }
+                canvas.drawPath(py1, paint)
+                val py2 = Path().apply { moveTo(w * 0.34f, horizon + 10f); lineTo(w * 0.43f, horizon - h * 0.13f); lineTo(w * 0.52f, horizon + 10f); close() }
+                canvas.drawPath(py2, paint)
+                // Foreground warm sand
+                val sandGrad = LinearGradient(0f, horizon, 0f, h, Color.parseColor(if (isNight) "#8A6D48" else "#ECC27B"), Color.parseColor(if (isNight) "#5D462E" else "#D49B4E"), Shader.TileMode.CLAMP)
+                paint.shader = sandGrad
+                canvas.drawRect(0f, horizon, w, h, paint)
+                paint.shader = null
+                // Saguaro cactus silhouette
+                val cx = w * 0.84f
+                paint.color = if (isNight) Color.parseColor("#244A30") else Color.parseColor("#3B7D4B")
+                canvas.drawRoundRect(RectF(cx - 8f, horizon - h * 0.18f, cx + 8f, horizon + 18f), 8f, 8f, paint)
+                canvas.drawRoundRect(RectF(cx - 26f, horizon - h * 0.12f, cx - 6f, horizon - h * 0.09f), 6f, 6f, paint)
+                canvas.drawRoundRect(RectF(cx - 26f, horizon - h * 0.17f, cx - 16f, horizon - h * 0.09f), 5f, 5f, paint)
+                canvas.drawRoundRect(RectF(cx + 6f, horizon - h * 0.10f, cx + 26f, horizon - h * 0.07f), 6f, 6f, paint)
+                canvas.drawRoundRect(RectF(cx + 16f, horizon - h * 0.16f, cx + 26f, horizon - h * 0.07f), 5f, 5f, paint)
+                return true
+            }
+
+            "hospital" -> {
+                // Clean clinical mint-white ward with red cross sign, bed & animated vital monitor
+                val wallGrad = LinearGradient(0f, 0f, 0f, horizon, Color.parseColor("#F4FAF9"), Color.parseColor("#D9ECEA"), Shader.TileMode.CLAMP)
+                paint.shader = wallGrad
+                canvas.drawRect(0f, 0f, w, horizon, paint)
+                paint.shader = null
+                // Floor tiles
+                paint.color = Color.parseColor("#C7DBD9")
+                canvas.drawRect(0f, horizon, w, h, paint)
+                paint.color = Color.parseColor("#B0C9C6")
+                canvas.drawRect(0f, horizon, w, horizon + 6f, paint)
+                // Hospital cross emblem on back wall
+                val rx = w * 0.50f
+                val ry = h * 0.24f
+                paint.color = Color.WHITE
+                canvas.drawCircle(rx, ry, min(w, h) * 0.085f, paint)
+                paint.color = Color.parseColor("#E53935")
+                canvas.drawRect(rx - 8f, ry - 20f, rx + 8f, ry + 20f, paint)
+                canvas.drawRect(rx - 20f, ry - 8f, rx + 20f, ry + 8f, paint)
+                // Hospital bed (left)
+                paint.color = Color.parseColor("#90A4AE")
+                canvas.drawRoundRect(RectF(w * 0.07f, horizon - h * 0.10f, w * 0.34f, horizon + 12f), 8f, 8f, paint)
+                paint.color = Color.WHITE
+                canvas.drawRoundRect(RectF(w * 0.08f, horizon - h * 0.15f, w * 0.33f, horizon - h * 0.05f), 6f, 6f, paint)
+                paint.color = Color.parseColor("#42A5F5")
+                canvas.drawRoundRect(RectF(w * 0.16f, horizon - h * 0.13f, w * 0.33f, horizon - h * 0.04f), 6f, 6f, paint)
+                // Vital monitor with animated ECG wave (right)
+                paint.color = Color.parseColor("#263238")
+                canvas.drawRoundRect(RectF(w * 0.72f, h * 0.22f, w * 0.90f, h * 0.44f), 8f, 8f, paint)
+                paint.color = Color.parseColor("#00E676")
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f
+                val pulseX = w * 0.74f + ((t * 48f) % (w * 0.14f))
+                val ecg = Path().apply {
+                    moveTo(w * 0.73f, h * 0.33f)
+                    lineTo(w * 0.77f, h * 0.33f)
+                    lineTo(w * 0.79f, h * 0.26f)
+                    lineTo(w * 0.81f, h * 0.39f)
+                    lineTo(w * 0.83f, h * 0.33f)
+                    lineTo(w * 0.89f, h * 0.33f)
+                }
+                canvas.drawPath(ecg, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(pulseX, h * 0.33f, 4f, paint)
+                return true
+            }
+
+            "station" -> {
+                // Brick station shelter, clock, platform & animated passing commuter train
+                val canopyY = h * 0.28f
+                paint.color = Color.parseColor("#37474F")
+                canvas.drawRect(w * 0.04f, canopyY, w * 0.96f, canopyY + 18f, paint)
+                paint.color = Color.parseColor("#546E7A")
+                for (px in listOf(0.14f, 0.50f, 0.86f)) {
+                    canvas.drawRect(w * px - 6f, canopyY + 18f, w * px + 6f, horizon + 18f, paint)
+                }
+                // Station clock
+                val clockY = canopyY + 46f
+                paint.color = Color.WHITE
+                canvas.drawCircle(w * 0.50f, clockY, min(w, h) * 0.045f, paint)
+                paint.color = Color.parseColor("#263238")
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f
+                canvas.drawCircle(w * 0.50f, clockY, min(w, h) * 0.045f, paint)
+                canvas.drawLine(w * 0.50f, clockY, w * 0.50f, clockY - min(w, h) * 0.028f, paint)
+                canvas.drawLine(w * 0.50f, clockY, w * 0.50f + min(w, h) * 0.024f, clockY, paint)
+                paint.style = Paint.Style.FILL
+                // Animated train along tracks
+                val trainX = ((t * 72f) % (w + 340f)) - 260f
+                paint.color = Color.parseColor("#C62828")
+                canvas.drawRoundRect(RectF(trainX, horizon - h * 0.14f, trainX + 240f, horizon - h * 0.01f), 10f, 10f, paint)
+                paint.color = Color.parseColor("#FFE082")
+                for (wi in 0..3) {
+                    canvas.drawRect(trainX + 18f + wi * 56f, horizon - h * 0.11f, trainX + 58f + wi * 56f, horizon - h * 0.055f, paint)
+                }
+                // Railway tracks & concrete platform
+                paint.color = Color.parseColor("#455A64")
+                canvas.drawRect(0f, horizon - 4f, w, horizon + 12f, paint)
+                paint.color = Color.parseColor("#CFD8DC")
+                canvas.drawRect(0f, horizon + 12f, w, h, paint)
+                paint.color = Color.parseColor("#FBC02D")
+                canvas.drawRect(0f, horizon + 12f, w, horizon + 20f, paint)
+                return true
+            }
+
+            "historical" -> {
+                // Heritage sandstone palace with Mughal-style domes, arches & courtyard pillars
+                paint.color = Color.parseColor("#C89B6E")
+                canvas.drawRect(w * 0.08f, horizon - h * 0.28f, w * 0.92f, horizon + 14f, paint)
+                // Central grand dome & twin minarets
+                paint.color = Color.parseColor("#EAD1A8")
+                canvas.drawArc(RectF(w * 0.36f, horizon - h * 0.46f, w * 0.64f, horizon - h * 0.16f), 180f, 180f, true, paint)
+                paint.color = Color.parseColor("#B07D4F")
+                canvas.drawRect(w * 0.12f, horizon - h * 0.42f, w * 0.17f, horizon + 14f, paint)
+                canvas.drawRect(w * 0.83f, horizon - h * 0.42f, w * 0.88f, horizon + 14f, paint)
+                paint.color = Color.parseColor("#EAD1A8")
+                canvas.drawArc(RectF(w * 0.11f, horizon - h * 0.47f, w * 0.18f, horizon - h * 0.38f), 180f, 180f, true, paint)
+                canvas.drawArc(RectF(w * 0.82f, horizon - h * 0.47f, w * 0.89f, horizon - h * 0.38f), 180f, 180f, true, paint)
+                // Arched doorways
+                paint.color = Color.parseColor("#5C3D2E")
+                for (ax in listOf(0.28f, 0.50f, 0.72f)) {
+                    val aw = if (ax == 0.50f) w * 0.14f else w * 0.09f
+                    val ah = if (ax == 0.50f) h * 0.20f else h * 0.15f
+                    canvas.drawRoundRect(RectF(w * ax - aw / 2f, horizon - ah, w * ax + aw / 2f, horizon + 14f), aw / 2f, aw / 2f, paint)
+                }
+                // Warm courtyard floor
+                paint.color = Color.parseColor("#B8916A")
+                canvas.drawRect(0f, horizon + 10f, w, h, paint)
+                return true
+            }
+
+            "futuristic" -> {
+                // Neon cyber-skyline with glowing cyan/magenta towers, skybridge & holo grid floor
+                val sky = LinearGradient(0f, 0f, 0f, horizon, Color.parseColor("#0A0E27"), Color.parseColor("#1D1B4D"), Shader.TileMode.CLAMP)
+                paint.shader = sky
+                canvas.drawRect(0f, 0f, w, horizon, paint)
+                paint.shader = null
+                val towers = listOf(0.05f to 0.34f, 0.18f to 0.42f, 0.32f to 0.28f, 0.46f to 0.46f, 0.62f to 0.36f, 0.76f to 0.44f, 0.89f to 0.30f)
+                towers.forEachIndexed { idx, (fx, fh) ->
+                    val tw = w * 0.10f
+                    val tx = w * fx
+                    paint.color = Color.parseColor(if (idx % 2 == 0) "#1C2452" else "#231B54")
+                    canvas.drawRect(tx, horizon - h * fh, tx + tw, horizon + 6f, paint)
+                    paint.color = Color.parseColor(if (idx % 2 == 0) "#00E5FF" else "#FF4081")
+                    canvas.drawRect(tx + 4f, horizon - h * fh, tx + tw - 4f, horizon - h * fh + 4f, paint)
+                    canvas.drawRect(tx + tw * 0.46f, horizon - h * fh + 8f, tx + tw * 0.54f, horizon - 10f, paint)
+                }
+                // Moving neon shuttle streak
+                val sx = ((t * 110f) % (w + 180f)) - 90f
+                paint.color = Color.argb(220, 0, 229, 255)
+                canvas.drawRoundRect(RectF(sx, h * 0.26f, sx + 56f, h * 0.278f), 6f, 6f, paint)
+                // Glowing perspective deck floor
+                paint.color = Color.parseColor("#141936")
+                canvas.drawRect(0f, horizon, w, h, paint)
+                paint.color = Color.argb(95, 0, 229, 255)
+                paint.strokeWidth = 2f
+                for (gy in 0..4) {
+                    val yLine = horizon + gy * (h - horizon) / 4f
+                    canvas.drawLine(0f, yLine, w, yLine, paint)
+                }
+                return true
+            }
         }
         return false
     }
@@ -349,19 +550,28 @@ object AdvancedStoryRenderer {
                 return true
             }
             "lantern" -> {
-                val sway = sin(t * 2.2f) * unit * 0.08f
+                val sway = sin(t * 2.2f) * unit * 0.06f
+                val postX = px - unit * 0.34f
+                val hookY = py - unit * 1.75f
+                // Grounded wooden lantern post & arm
+                paint.color = Color.parseColor("#4E342E")
+                canvas.drawRoundRect(RectF(postX - unit * 0.07f, hookY, postX + unit * 0.07f, py + unit * 0.08f), 4f, 4f, paint)
+                canvas.drawRoundRect(RectF(postX - unit * 0.07f, hookY, px + unit * 0.08f, hookY + unit * 0.10f), 4f, 4f, paint)
                 val lx = px + sway
-                val ly = py - unit * 1.1f
-                val rg = RadialGradient(lx, ly, unit * 1.0f, Color.argb(145, 255, 193, 7), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+                val ly = hookY + unit * 0.52f
+                val rg = RadialGradient(lx, ly, unit * 0.95f, Color.argb(130, 255, 193, 7), Color.TRANSPARENT, Shader.TileMode.CLAMP)
                 paint.shader = rg
-                canvas.drawCircle(lx, ly, unit * 1.0f, paint)
+                canvas.drawCircle(lx, ly, unit * 0.95f, paint)
                 paint.shader = null
                 paint.color = Color.parseColor("#3E2723")
-                canvas.drawLine(px, py - unit * 1.85f, lx, ly - unit * 0.30f, paint)
+                paint.strokeWidth = 3f
+                canvas.drawLine(px, hookY + unit * 0.08f, lx, ly - unit * 0.28f, paint)
+                paint.color = Color.parseColor("#3E2723")
+                canvas.drawRoundRect(RectF(lx - unit * 0.28f, ly - unit * 0.34f, lx + unit * 0.28f, ly - unit * 0.22f), 5f, 5f, paint)
                 paint.color = Color.parseColor("#FFB300")
-                canvas.drawRoundRect(RectF(lx - unit * 0.24f, ly - unit * 0.28f, lx + unit * 0.24f, ly + unit * 0.28f), 8f, 8f, paint)
+                canvas.drawRoundRect(RectF(lx - unit * 0.22f, ly - unit * 0.24f, lx + unit * 0.22f, ly + unit * 0.26f), 6f, 6f, paint)
                 paint.color = Color.parseColor("#FFF59D")
-                canvas.drawCircle(lx, ly, unit * 0.14f, paint)
+                canvas.drawCircle(lx, ly, unit * 0.13f, paint)
                 return true
             }
             "compass" -> {
@@ -523,10 +733,10 @@ object AdvancedStoryRenderer {
     ) {
         val scale = min(w, h) / 420f
         val isPortrait = h > w
-        val boardW = if (isPortrait) w * 0.90f else w * 0.60f
-        val boardH = if (isPortrait) h * 0.34f else h * 0.38f
+        val boardW = if (isPortrait) w * 0.90f else w * 0.62f
+        val boardH = if (isPortrait) h * 0.34f else h * 0.28f
         val left = (w - boardW) / 2f
-        val top = if (isPortrait) h * 0.14f else h * 0.055f
+        val top = if (isPortrait) h * 0.14f else h * 0.045f
 
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(238, 17, 31, 46) }
         canvas.drawRoundRect(RectF(left, top, left + boardW, top + boardH), 14f * scale, 14f * scale, p)

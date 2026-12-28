@@ -61,12 +61,19 @@ data class VoiceStatus(
     val isReady: Boolean,
     val hasBanglaVoice: Boolean,
     val hasEnglishVoice: Boolean,
-    val messageBn: String
+    val messageBn: String,
+    val availableVoicesCount: Int = 0,
+    val voiceEngineName: String = ""
 )
 
 interface VoiceProvider {
     val status: kotlinx.coroutines.flow.StateFlow<VoiceStatus>
     fun speakPreview(text: String, language: String, speed: Float, pitch: Float)
+    fun speakPreviewForPlan(
+        text: String,
+        language: String,
+        plan: com.example.engine.VoiceDeliveryPlan
+    ) = speakPreview(text, language, plan.effectiveSpeed, plan.effectivePitch)
     fun stop()
     suspend fun synthesizeToWav(
         text: String,
@@ -75,6 +82,12 @@ interface VoiceProvider {
         pitch: Float,
         outputFile: File
     ): Result<Float>
+    suspend fun synthesizeToWavForPlan(
+        text: String,
+        language: String,
+        plan: com.example.engine.VoiceDeliveryPlan,
+        outputFile: File
+    ): Result<Float> = synthesizeToWav(text, language, plan.effectiveSpeed, plan.effectivePitch, outputFile)
     fun release()
 }
 

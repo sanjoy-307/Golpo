@@ -10,10 +10,11 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import com.example.ai.VideoRenderEngine
 import com.example.domain.CartoonProject
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
 
 /**
  * Real native MP4 exporter using:
@@ -33,10 +34,16 @@ class Mp4VideoExporter(
         outputFile: File,
         onProgress: (progress: Float, statusBn: String) -> Unit,
         isCancelled: () -> Boolean
-    ): Result<String> = withContext(Dispatchers.Default) {
-        if (project.scenes.isEmpty()) {
-            return@withContext Result.failure(IllegalArgumentException("ভিডিও তৈরির জন্য অন্তত ১টি দৃশ্য প্রয়োজন।"))
+    ): Result<String> {
+        val eglExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "golpokar-mp4-egl").apply { isDaemon = true }
         }
+        val eglDispatcher = eglExecutor.asCoroutineDispatcher()
+        return try {
+            withContext(eglDispatcher) {
+                if (project.scenes.isEmpty()) {
+                    return@withContext Result.failure(IllegalArgumentException("ভিডিও তৈরির জন্য অন্তত ১টি দৃশ্য প্রয়োজন।"))
+                }
 
         // Hard export lock: refuse to export whenever Character ID = Speaker ID = Voice ID integrity is broken.
         val lockCheck = validateCharacterVoiceLock(project)
@@ -64,6 +71,7 @@ class Mp4VideoExporter(
         var videoTrackIndex = -1
         var audioTrackIndex = -1
         var audioPacketCursor = 0
+        var lastAudioPtsUs = -1L
         var lastVideoPtsUs = -1L
         var frameBitmap: Bitmap? = null
 
@@ -190,6 +198,7 @@ class Mp4VideoExporter(
                     videoTrackInit = videoTrackIndex,
                     audioTrackInit = audioTrackIndex,
                     audioCursorInit = audioPacketCursor,
+                    lastAudioPtsInit = lastAudioPtsUs,
                     lastVideoPtsInit = lastVideoPtsUs,
                     frameDurationUs = 1_000_000L / fps.toLong(),
                     exactEglPts = usedExactEglPts
@@ -198,6 +207,7 @@ class Mp4VideoExporter(
                 videoTrackIndex = drainState.videoTrack
                 audioTrackIndex = drainState.audioTrack
                 audioPacketCursor = drainState.audioCursor
+                lastAudioPtsUs = drainState.lastAudioPtsUs
                 lastVideoPtsUs = drainState.lastVideoPtsUs
                 frameIndex++
 
@@ -219,6 +229,7 @@ class Mp4VideoExporter(
                 videoTrackInit = videoTrackIndex,
                 audioTrackInit = audioTrackIndex,
                 audioCursorInit = audioPacketCursor,
+                lastAudioPtsInit = lastAudioPtsUs,
                 lastVideoPtsInit = lastVideoPtsUs,
                 frameDurationUs = 1_000_000L / fps.toLong(),
                 exactEglPts = usedExactEglPts
@@ -227,6 +238,7 @@ class Mp4VideoExporter(
             videoTrackIndex = finalState.videoTrack
             audioTrackIndex = finalState.audioTrack
             audioPacketCursor = finalState.audioCursor
+            lastAudioPtsUs = finalState.lastAudioPtsUs
 
             // Flush any remaining audio packets up to video duration (drop AAC trailing padding past video end)
             if (muxerStarted && encodedAudio != null && audioTrackIndex >= 0) {
@@ -234,7 +246,10 @@ class Mp4VideoExporter(
                 while (audioPacketCursor < encodedAudio.packets.size) {
                     val pkt = encodedAudio.packets[audioPacketCursor++]
                     if (pkt.presentationTimeUs > maxAudioPtsUs) break
-                    aInfo.set(0, pkt.data.size, pkt.presentationTimeUs, pkt.flags)
+                    val safeAudioPts = if (pkt.presentationTimeUs > lastAudioPtsUs) pkt.presentationTimeUs else lastAudioPtsUs + 1L
+                    if (safeAudioPts > maxAudioPtsUs) break
+                    lastAudioPtsUs = safeAudioPts
+                    aInfo.set(0, pkt.data.size, safeAudioPts, pkt.flags)
                     muxer.writeSampleData(audioTrackIndex, ByteBuffer.wrap(pkt.data), aInfo)
                 }
             }
@@ -312,13 +327,18 @@ class Mp4VideoExporter(
                 )
             )
         } finally {
-            try { frameBitmap?.recycle() } catch (_: Exception) {}
-            try { eglRenderer?.release() } catch (_: Exception) {}
-            try { rawSurfaceFallback?.release() } catch (_: Exception) {}
+            // Stop/release hardware MediaCodec BEFORE releasing EGL/Surface to avoid vendor SIGSEGV
             try { encoder?.stop() } catch (_: Exception) {}
             try { encoder?.release() } catch (_: Exception) {}
+            try { eglRenderer?.release() } catch (_: Exception) {}
+            try { rawSurfaceFallback?.release() } catch (_: Exception) {}
+            try { frameBitmap?.recycle() } catch (_: Exception) {}
             try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}
             try { muxer?.release() } catch (_: Exception) {}
+        }
+            }
+        } finally {
+            eglExecutor.shutdown()
         }
     }
 
@@ -341,6 +361,7 @@ class Mp4VideoExporter(
         val videoTrack: Int,
         val audioTrack: Int,
         val audioCursor: Int,
+        val lastAudioPtsUs: Long,
         val lastVideoPtsUs: Long
     )
 
@@ -354,6 +375,7 @@ class Mp4VideoExporter(
         videoTrackInit: Int,
         audioTrackInit: Int,
         audioCursorInit: Int,
+        lastAudioPtsInit: Long,
         lastVideoPtsInit: Long,
         frameDurationUs: Long,
         exactEglPts: Boolean
@@ -362,6 +384,7 @@ class Mp4VideoExporter(
         var videoTrack = videoTrackInit
         var audioTrack = audioTrackInit
         var audioCursor = audioCursorInit
+        var lastAudioPts = lastAudioPtsInit
         var lastVideoPts = lastVideoPtsInit
         var retries = 0
         val audioInfo = MediaCodec.BufferInfo()
@@ -372,7 +395,7 @@ class Mp4VideoExporter(
                 outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                     // Allow up to ~2 seconds of encoder drain retries on low-end devices at EOS
                     if (!endOfStream || ++retries > 200) {
-                        return DrainState(muxerStarted, videoTrack, audioTrack, audioCursor, lastVideoPts)
+                        return DrainState(muxerStarted, videoTrack, audioTrack, audioCursor, lastAudioPts, lastVideoPts)
                     }
                 }
 
@@ -406,7 +429,13 @@ class Mp4VideoExporter(
                                     encodedAudio.packets[audioCursor].presentationTimeUs <= safePts
                                 ) {
                                     val pkt = encodedAudio.packets[audioCursor++]
-                                    audioInfo.set(0, pkt.data.size, pkt.presentationTimeUs, pkt.flags)
+                                    val safeAudioPts = if (pkt.presentationTimeUs > lastAudioPts) {
+                                        pkt.presentationTimeUs
+                                    } else {
+                                        lastAudioPts + 1L
+                                    }
+                                    lastAudioPts = safeAudioPts
+                                    audioInfo.set(0, pkt.data.size, safeAudioPts, pkt.flags)
                                     muxer.writeSampleData(audioTrack, ByteBuffer.wrap(pkt.data), audioInfo)
                                 }
                             }
@@ -418,7 +447,7 @@ class Mp4VideoExporter(
                     }
                     encoder.releaseOutputBuffer(outIdx, false)
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                        return DrainState(muxerStarted, videoTrack, audioTrack, audioCursor, lastVideoPts)
+                        return DrainState(muxerStarted, videoTrack, audioTrack, audioCursor, lastAudioPts, lastVideoPts)
                     }
                 }
             }
@@ -468,25 +497,33 @@ class Mp4VideoExporter(
             "ORPHAN_SPEAKER",
             "VOICE_ID_MISMATCH",
             "VOICE_TYPE_MISMATCH",
+            "VOICE_PITCH_MISMATCH",
+            "VOICE_SPEED_MISMATCH",
             "VOICE_AGE_MISMATCH",
-            "VOICE_GENDER_MISMATCH"
+            "VOICE_GENDER_MISMATCH",
+            "MISSING_VOICE_ID",
+            "MISSING_DIALOGUE_VOICE_ID"
         )
 
         /**
          * Hard export guard enforcing Character ID == Speaker ID == Voice ID across every scene.
-         * Export is blocked whenever a speaker is missing/unmatched, a dialogue voiceId differs
-         * from its character's locked voiceId, two characters share the same voiceId, or an age/gender
-         * demographic voice mismatch exists.
+         * Export is blocked whenever a speaker is missing/unmatched, a voiceId is blank, a dialogue
+         * voiceId differs from its character's locked voiceId, two characters share the same voiceId,
+         * or an age/gender/pitch/speed voice mismatch exists.
          */
         fun validateCharacterVoiceLock(project: CartoonProject): Result<Unit> {
             val report = StoryConsistencyAuditor.audit(project)
+            val missingVoiceChars = project.characters.filter { it.voiceId.isBlank() }.map { it.name }
             val charVoiceIds = project.characters.mapNotNull { it.voiceId.takeIf(String::isNotBlank) }
             val duplicateVoiceIds = charVoiceIds.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
             val lockedRowFailures = report.sceneRows.filter { row ->
                 row.issues.any { it in lockFailureCodes }
             }
-            if (duplicateVoiceIds.isNotEmpty() || lockedRowFailures.isNotEmpty()) {
+            if (missingVoiceChars.isNotEmpty() || duplicateVoiceIds.isNotEmpty() || lockedRowFailures.isNotEmpty()) {
                 val reasons = buildList {
+                    if (missingVoiceChars.isNotEmpty()) {
+                        add("ফাঁকা voiceId পাওয়া গেছে: ${missingVoiceChars.joinToString(", ")}")
+                    }
                     if (duplicateVoiceIds.isNotEmpty()) {
                         add("ডুপ্লিকেট voiceId পাওয়া গেছে: ${duplicateVoiceIds.joinToString(", ")}")
                     }

@@ -165,7 +165,11 @@ object ProjectCodec {
         pantsColorHex = safeHex(c.pantsColorHex, "#3B4A6B"),
         handItem = if (c.handItem in validItems) c.handItem else "none",
         faceDirection = if (c.faceDirection in setOf("front", "left", "right")) c.faceDirection else "front",
-        voiceType = if (c.voiceType in validVoices && c.voiceType != "auto") c.voiceType else "male",
+        voiceType = if (c.voiceType in validVoices && c.voiceType != "auto") {
+            c.voiceType
+        } else {
+            com.example.engine.VoiceProfileResolver.resolveAgeBand(c).baseVoiceType
+        },
         voiceId = sanitizeText(c.voiceId, 64).ifBlank { com.example.engine.VoiceProfileResolver.buildDeterministicVoiceId(c) },
         voicePitch = c.voicePitch.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f,
         voiceSpeed = c.voiceSpeed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f,
@@ -366,7 +370,8 @@ object ProjectCodec {
                 episodeNumber = ac.episodeNumber.coerceIn(1, 999),
                 narrativeStructure = if (ac.narrativeStructure in validStructures) ac.narrativeStructure else "auto",
                 storytellerMode = if (ac.storytellerMode in validStorytellerModes) ac.storytellerMode else "auto",
-                productionFormat = if (ac.productionFormat in validProductionFormats) ac.productionFormat else "normal"
+                productionFormat = if (ac.productionFormat in validProductionFormats) ac.productionFormat else "normal",
+                requestedCastSpecs = ac.requestedCastSpecs.map { sanitizeText(it, 32) }.filter { it.isNotBlank() }.take(10)
             )
         }
 
@@ -380,7 +385,13 @@ object ProjectCodec {
                 unresolvedThreads = sr.unresolvedThreads.map { sanitizeText(it, 160) }.filter { it.isNotBlank() }.distinct().take(10),
                 worldBible = sanitizeText(sr.worldBible, 800),
                 storyArcStage = if (sr.storyArcStage in validArcStages) sr.storyArcStage else "intro",
-                isStandalone = sr.isStandalone
+                isStandalone = sr.isStandalone,
+                lockedCharacterIds = sr.lockedCharacterIds.map { sanitizeText(it, 64) }.filter { it.isNotBlank() }.distinct().take(20),
+                relationships = sr.relationships.map { sanitizeText(it, 160) }.filter { it.isNotBlank() }.distinct().take(16),
+                importantObjects = sr.importantObjects.map { sanitizeText(it, 80) }.filter { it.isNotBlank() }.distinct().take(20),
+                locationsVisited = sr.locationsVisited.map { sanitizeText(it, 64) }.filter { it.isNotBlank() }.distinct().take(24),
+                previousEndingSummary = sanitizeText(sr.previousEndingSummary, 300),
+                timelineNote = sanitizeText(sr.timelineNote, 240)
             )
         }
 

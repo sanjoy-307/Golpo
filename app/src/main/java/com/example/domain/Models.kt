@@ -100,7 +100,8 @@ data class DialogueLine(
     val trimEndSec: Float = 0f,
     val unmatchedSpeakerNote: String = "",
     val voiceId: String = "",
-    val deliveryContext: String = "auto"
+    val deliveryContext: String = "auto",
+    val audioHasBakedVoice: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -122,7 +123,13 @@ data class SeriesInfo(
     val unresolvedThreads: List<String> = emptyList(),
     val worldBible: String = "",
     val storyArcStage: String = "intro", // intro | rising | climax | twist | resolution | cliffhanger
-    val isStandalone: Boolean = true
+    val isStandalone: Boolean = true,
+    val lockedCharacterIds: List<String> = emptyList(),
+    val relationships: List<String> = emptyList(),
+    val importantObjects: List<String> = emptyList(),
+    val locationsVisited: List<String> = emptyList(),
+    val previousEndingSummary: String = "",
+    val timelineNote: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -144,6 +151,7 @@ data class LockedCharacterSpec(
     val accessories: List<String> = emptyList(),
     val handItem: String = "none",
     val voiceType: String = "male",
+    val voiceId: String = "",
     val voicePitch: Float = 1.0f,
     val voiceSpeed: Float = 1.0f,
     val personality: String = ""
@@ -188,7 +196,8 @@ data class StoryPlan(
     val scenePlans: List<LockedScenePlan> = emptyList(),
     val continuityRules: List<String> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
-    val productionFormat: String = "normal"
+    val productionFormat: String = "normal",
+    val storyEnding: String = "ai_decide"
 )
 
 @JsonClass(generateAdapter = true)
@@ -380,7 +389,8 @@ data class AiModeConfig(
     val episodeNumber: Int = 1,
     val narrativeStructure: String = "auto", // auto | linear | hook_flashback | mystery_reveal | problem_solution_chain | parallel | episodic_cliffhanger
     val storytellerMode: String = "auto", // auto | dialogue | narration | mixed | visual_silent | educational
-    val productionFormat: String = "normal"
+    val productionFormat: String = "normal",
+    val requestedCastSpecs: List<String> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)

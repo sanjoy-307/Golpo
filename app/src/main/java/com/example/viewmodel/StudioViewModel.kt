@@ -54,6 +54,7 @@ import com.example.engine.VoiceCommandOutcome
 import com.example.engine.VoiceCommandParser
 import com.example.engine.VoiceHistoryEntry
 import com.example.engine.VoicePipelineTrace
+import com.example.engine.VoiceProfileResolver
 import com.example.engine.VoiceRecognitionResult
 import com.example.engine.VoiceSessionState
 import kotlinx.coroutines.CancellationException
@@ -80,7 +81,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class StudioViewModel(
     application: Application,
     private val repository: StudioRepository,
-    private val aiProvider: StoryAiProvider = FirebaseAiStoryProvider(),
+    private val aiProvider: StoryAiProvider = FirebaseAiStoryProvider(application),
     private val voiceProvider: VoiceProvider = TtsVoiceProvider(application),
     private val videoEngine: VideoRenderEngine? = null
 ) : AndroidViewModel(application) {
@@ -92,7 +93,7 @@ class StudioViewModel(
     constructor(application: Application) : this(
         application = application,
         repository = StudioRepository(application),
-        aiProvider = FirebaseAiStoryProvider(),
+        aiProvider = FirebaseAiStoryProvider(application),
         voiceProvider = TtsVoiceProvider(application),
         videoEngine = null
     )
@@ -161,6 +162,9 @@ class StudioViewModel(
     private val _qualityReport = MutableStateFlow<QualityReport?>(null)
     val qualityReport: StateFlow<QualityReport?> = _qualityReport.asStateFlow()
 
+    private val _lastDirectorSummary = MutableStateFlow("")
+    val lastDirectorSummary: StateFlow<String> = _lastDirectorSummary.asStateFlow()
+
     private val _lastFailedStage = MutableStateFlow<String?>(null)
     val lastFailedStage: StateFlow<String?> = _lastFailedStage.asStateFlow()
 
@@ -172,6 +176,9 @@ class StudioViewModel(
 
     private val _openSettingsNonce = MutableStateFlow(0)
     val openSettingsNonce: StateFlow<Int> = _openSettingsNonce.asStateFlow()
+
+    private val _aiSessionNonce = MutableStateFlow(0)
+    val aiSessionNonce: StateFlow<Int> = _aiSessionNonce.asStateFlow()
 
     fun requestOpenHistory() {
         _openHistoryNonce.value += 1
@@ -714,6 +721,15 @@ class StudioViewModel(
         _aiState.value = AiGenerationState.Idle
     }
 
+    fun startNewAiStorySession() {
+        aiJob?.cancel()
+        aiGenToken.incrementAndGet()
+        _lastFailedStage.value = null
+        lastRetryAction = null
+        _aiState.value = AiGenerationState.Idle
+        _aiSessionNonce.value += 1
+    }
+
     fun cancelAiGeneration() {
         aiJob?.cancel()
         _aiState.value = AiGenerationState.Idle
@@ -728,10 +744,15 @@ class StudioViewModel(
             )
             return
         }
-        val safeConfig = config.copy(
+        val baseTrimmed = config.copy(
             storyIdea = config.storyIdea.trim().take(3000),
             mainCharacterName = config.mainCharacterName.trim().take(60),
             customStoryType = config.customStoryType.trim().take(80)
+        )
+        val parsedBrief = NaturalStoryPromptParser.parse(baseTrimmed.storyIdea, baseTrimmed)
+        val safeConfig = baseTrimmed.copy(
+            requestedCastSpecs = if (baseTrimmed.requestedCastSpecs.isNotEmpty()) baseTrimmed.requestedCastSpecs else parsedBrief.config.requestedCastSpecs,
+            episodeNumber = if (baseTrimmed.episodeNumber > 1) baseTrimmed.episodeNumber else parsedBrief.config.episodeNumber
         )
         aiJob?.cancel()
         val myGenToken = aiGenToken.incrementAndGet()
@@ -746,13 +767,18 @@ class StudioViewModel(
                 }
             }
             val activeProject = _currentProject.value
-            val previousEp = safeConfig.continueSeriesId?.takeIf { it.isNotBlank() }?.let { sid ->
+            val explicitPrevEp = safeConfig.continueSeriesId?.takeIf { it.isNotBlank() }?.let { sid ->
                 if (activeProject.series?.seriesId == sid || activeProject.id == sid) {
                     activeProject
                 } else {
                     projects.value.firstOrNull { it.series?.seriesId == sid || it.id == sid }
                 }
             }
+            // Auto-link latest story when user naturally asks for "Episode 2" / "আগের গল্পের পর্ব ২" without manual History click!
+            val previousEp = explicitPrevEp ?: if (parsedBrief.isEpisodeContinuationRequest) {
+                activeProject.takeIf { it.scenes.isNotEmpty() }
+                    ?: projects.value.firstOrNull { it.scenes.isNotEmpty() }
+            } else null
             val nextSeriesContext = previousEp?.let { SeriesContinuityBuilder.buildNextEpisodeInfo(it) }
             val blueprint = CreativeDiversityDirector.buildBlueprint(
                 config = safeConfig,
@@ -760,12 +786,14 @@ class StudioViewModel(
                 seed = System.currentTimeMillis()
             )
             val result = try {
+                aiOrchestrator.clearCircuitBreakers()
                 aiOrchestrator.generateFullProductionWithReference(
                     config = safeConfig,
                     referenceProfile = activeRefs.styleProfile,
                     styleImage = styleBitmap,
                     seriesContext = nextSeriesContext,
-                    diversityBlueprint = blueprint
+                    diversityBlueprint = blueprint,
+                    previousEpisode = previousEp
                 ) { stageIdx, labelBn, partial, _ ->
                     if (aiGenToken.get() == myGenToken) {
                         val unifiedIdx = UnifiedPipelineStages.mapGeneratorStage(stageIdx)
@@ -781,17 +809,56 @@ class StudioViewModel(
                 onSuccess = { generated ->
                     _lastFailedStage.value = null
                     lastRetryAction = null
-                    val carriedChars = if (previousEp != null) {
-                        SeriesContinuityBuilder.carryOverCharacters(previousEp, generated.characters)
-                    } else generated.characters
-                    val attachedSeries = nextSeriesContext ?: SeriesContinuityBuilder.initializeEpisode1Series(generated)
-                    val mergedRaw = generated.copy(
-                        references = activeRefs,
-                        characters = carriedChars,
-                        series = attachedSeries
+                    _aiState.value = AiGenerationState.Running(6, "মান পরীক্ষা ও অটো-ডিরেকশন চলছে...", "", "গল্পকার AI")
+                    // Run full Story Director + Episode 2 character/voice ID remapping (prevents orphan speakers!)
+                    val firstDirect = com.example.engine.AiStoryDirector.directAndRepair(
+                        project = generated.copy(references = activeRefs),
+                        previousEpisode = previousEp
                     )
-                    val merged = mergedRaw.storyPlan?.let { mergedRaw }
-                        ?: com.example.engine.StoryPlanBuilder.lockProject(mergedRaw)
+                    var merged = firstDirect.project
+                    var directorDecisions = firstDirect.decisions
+
+                    // Automatic Quality-Check -> targeted regeneration loop (max 2 blocking scenes)
+                    val preAudit = com.example.engine.StoryConsistencyAuditor.audit(merged)
+                    if (preAudit.isBlocked) {
+                        val badSceneNums = preAudit.sceneRows.filter { r ->
+                            r.issues.any { code -> code in setOf("ORPHAN_SPEAKER", "UNMATCHED_SPEAKER", "EMPTY_DIALOGUE_TEXT", "MISSING_VOICE_ID", "MISSING_DIALOGUE_VOICE_ID") }
+                        }.map { it.sceneNumber }.take(2)
+                        if (badSceneNums.isNotEmpty()) {
+                            var updatedScenes = merged.scenes.toMutableList()
+                            for (scNum in badSceneNums) {
+                                val idx = scNum - 1
+                                if (idx in updatedScenes.indices) {
+                                    val regenRes = aiOrchestrator.regenerateSingleScene(
+                                        merged, idx,
+                                        "Fix dialogue attribution, keep exact existing character names, and ensure natural spoken dialogue matches scene location and action."
+                                    )
+                                    regenRes.getOrNull()?.let { fixedScene ->
+                                        updatedScenes[idx] = fixedScene.copy(id = updatedScenes[idx].id, sceneNumber = scNum)
+                                    }
+                                }
+                            }
+                            val reDirected = com.example.engine.AiStoryDirector.directAndRepair(
+                                project = merged.copy(scenes = updatedScenes),
+                                previousEpisode = previousEp
+                            )
+                            merged = reDirected.project
+                            directorDecisions = reDirected.decisions
+                        }
+                    }
+
+                    val attachedSeries = if (previousEp != null) {
+                        SeriesContinuityBuilder.buildNextEpisodeInfo(previousEp).copy(
+                            lockedCharacterIds = merged.characters.map { it.id },
+                            locationsVisited = (previousEp.series?.locationsVisited.orEmpty() + merged.scenes.map { it.locationId }).distinct().take(20),
+                            importantObjects = (previousEp.series?.importantObjects.orEmpty() + merged.scenes.flatMap { it.props }).distinct().take(16)
+                        )
+                    } else {
+                        SeriesContinuityBuilder.initializeEpisode1Series(merged)
+                    }
+                    merged = merged.copy(series = attachedSeries)
+                    _lastDirectorSummary.value = com.example.engine.AiStoryDirector.summarizeDecisionsBn(directorDecisions)
+
                     flushAutoSave()
                     stopPlayback()
                     undoStack.clear()
@@ -806,24 +873,25 @@ class StudioViewModel(
                     dbMutex.withLock {
                         if (repository.isDatabaseOpen()) {
                             val saved = repository.saveProject(merged)
-                            repository.recordProjectVersion(saved, "AI গল্প তৈরি")
+                            repository.recordProjectVersion(saved, "AI গল্প তৈরি (Auto Director)")
                         }
                     }
                     val consistency = com.example.engine.StoryConsistencyAuditor.audit(merged)
                     val warnSuffix = if (consistency.isBlocked) {
                         " (সতর্কতা: ${consistency.blockingReasons.size}টি সামঞ্জস্য সমস্যা শনাক্ত — Review/Export-এ দেখুন)"
                     } else ""
-                    _aiState.value = AiGenerationState.Success("সফলভাবে ${merged.scenes.size} টি দৃশ্য তৈরি হয়েছে!$warnSuffix")
+                    _aiState.value = AiGenerationState.Success("সফলভাবে ${merged.scenes.size} টি দৃশ্য তৈরি ও ডিরেক্ট হয়েছে!$warnSuffix")
                     onSuccess()
                 },
                 onFailure = { err ->
                     if (err is CancellationException) throw err
+                    android.util.Log.e("StudioViewModel", "AI story generation failed", err)
                     _lastFailedStage.value = "গল্প তৈরি"
                     lastRetryAction = { generateAiStory(safeConfig, onSuccess) }
                     _aiState.value = AiGenerationState.Error(
                         title = "গল্প তৈরি ব্যর্থ হয়েছে",
-                        reason = err.message ?: "ইন্টারনেট বা সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।",
-                        actionHint = "ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন — আপনার আগের প্রজেক্ট অক্ষুণ্ণ আছে।"
+                        reason = FirebaseAiStoryProvider.mapUserFacingAiError(err),
+                        actionHint = "ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন অথবা 'নতুন গল্প' চাপুন — আপনার আগের প্রজেক্ট অক্ষুণ্ণ আছে।"
                     )
                 }
             )
@@ -1667,7 +1735,8 @@ class StudioViewModel(
                 }
             }
             is VoiceCommand.PreviewTts -> {
-                val sample = scenes.getOrNull(sceneIdx)?.dialogues?.firstOrNull()?.text.orEmpty()
+                val firstDl = scenes.getOrNull(sceneIdx)?.dialogues?.firstOrNull()
+                val sample = firstDl?.text.orEmpty()
                 val detectedLang = VoiceCommandParser.detectLanguage(sample)
                 val status = voiceStatus.value
                 if (sample.isBlank()) {
@@ -1679,8 +1748,11 @@ class StudioViewModel(
                 } else if (detectedLang == "English" && !status.hasEnglishVoice) {
                     VoiceCommandOutcome(false, "ডিভাইসে ইংরেজি TTS ভয়েস প্যাক নেই।")
                 } else {
-                    val ch = scenes.getOrNull(sceneIdx)?.dialogues?.firstOrNull()
-                    previewVoice(sample, ch?.speed ?: 1f, ch?.pitch ?: 1f)
+                    if (firstDl != null) {
+                        previewVoiceForDialogue(sceneIdx, firstDl)
+                    } else {
+                        previewVoice(sample, 1f, 1f)
+                    }
                     VoiceCommandOutcome(true, "সংলাপ পড়ে শোনানো হচ্ছে।")
                 }
             }
@@ -1736,6 +1808,18 @@ class StudioViewModel(
                 bgmPlayer.setVolume(nextVol)
                 syncMoodBgmState(isDucked = false)
                 VoiceCommandOutcome(true, "মিউজিক ভলিউম ${(nextVol * 100).toInt()}% করা হয়েছে।")
+            }
+            is VoiceCommand.AdjustSpeed -> {
+                if (scenes.isEmpty()) {
+                    VoiceCommandOutcome(false, "গতি পরিবর্তনের জন্য কোনো দৃশ্য নেই।")
+                } else {
+                    val curSpeed = scenes[sceneIdx].dialogues.firstOrNull()?.speed ?: 1f
+                    val nextSpeed = (cmd.absolute ?: (curSpeed + (cmd.delta ?: 0f))).coerceIn(0.5f, 2.0f)
+                    updateScene(sceneIdx) { sc ->
+                        sc.copy(dialogues = sc.dialogues.map { it.copy(speed = nextSpeed) })
+                    }
+                    VoiceCommandOutcome(true, "দৃশ্য ${sceneIdx + 1}-এর গতি ${"%.2f".format(nextSpeed)}x করা হয়েছে।")
+                }
             }
             is VoiceCommand.ToggleMute -> {
                 val curVol = _currentProject.value.settings.musicFileVolume
@@ -2697,6 +2781,14 @@ class StudioViewModel(
         }
     }
 
+    private fun resolveDialogueLanguage(text: String): String {
+        val detected = VoiceCommandParser.detectLanguage(text)
+        return when (detected) {
+            "Bangla", "English", "Banglish" -> detected
+            else -> _currentProject.value.aiConfig?.language ?: _currentProject.value.language
+        }
+    }
+
     fun previewVoice(text: String, speed: Float, pitch: Float) {
         if (audioSessionManager.isCallActive()) {
             showToast("ফোন কল চলাকালীন ভয়েস প্রিভিউ বন্ধ রাখা হয়েছে।")
@@ -2706,7 +2798,7 @@ class StudioViewModel(
             showToast(voiceStatus.value.messageBn.ifBlank { "TTS ইঞ্জিন প্রস্তুত নয়।" })
             return
         }
-        val lang = _currentProject.value.aiConfig?.language ?: VoiceCommandParser.detectLanguage(text)
+        val lang = resolveDialogueLanguage(text)
         if (lang.equals("Bangla", true) && !voiceStatus.value.hasBanglaVoice) {
             showToast("ডিভাইসে বাংলা TTS ভয়েস প্যাক নেই — ভয়েস রেকর্ড বা অডিও আপলোড করুন।")
             return
@@ -2715,28 +2807,85 @@ class StudioViewModel(
         voiceProvider.speakPreview(text, lang, speed, pitch)
     }
 
+    fun previewVoiceForDialogue(sceneIndex: Int, dialogue: DialogueLine) {
+        if (audioSessionManager.isCallActive()) {
+            showToast("ফোন কল চলাকালীন ভয়েস প্রিভিউ বন্ধ রাখা হয়েছে।")
+            return
+        }
+        if (!voiceStatus.value.isReady) {
+            showToast(voiceStatus.value.messageBn.ifBlank { "TTS ইঞ্জিন প্রস্তুত নয়।" })
+            return
+        }
+        val project = _currentProject.value
+        val scene = project.scenes.getOrNull(sceneIndex)
+        val speaker = project.characters.firstOrNull { it.id == dialogue.speakerId }
+        val lang = resolveDialogueLanguage(dialogue.text)
+        if (lang.equals("Bangla", true) && !voiceStatus.value.hasBanglaVoice) {
+            showToast("ডিভাইসে বাংলা TTS ভয়েস প্যাক নেই — ভয়েস রেকর্ড বা অডিও আপলোড করুন।")
+            return
+        }
+        if (speaker != null && scene != null) {
+            val plan = VoiceProfileResolver.buildDeliveryPlan(
+                character = speaker,
+                emotionRaw = dialogue.emotion,
+                locationId = scene.locationId,
+                narrationMode = scene.narrationMode,
+                deliveryContextRaw = dialogue.deliveryContext
+            )
+            voiceProvider.speakPreviewForPlan(dialogue.text, lang, plan)
+        } else {
+            voiceProvider.speakPreview(dialogue.text, lang, dialogue.speed, dialogue.pitch)
+        }
+    }
+
     fun synthesizeDialogueWav(sceneIndex: Int, dialogue: DialogueLine) {
         if (!isSynthesizingTts.compareAndSet(false, true)) {
             showToast("একটি ভয়েস তৈরি ইতিমধ্যেই চলছে।")
             return
         }
-        val targetSceneId = _currentProject.value.scenes.getOrNull(sceneIndex)?.id
+        val projectSnapshot = _currentProject.value
+        val targetScene = projectSnapshot.scenes.getOrNull(sceneIndex)
+        val targetSceneId = targetScene?.id
         if (targetSceneId == null) {
             isSynthesizingTts.set(false)
             return
         }
+        val speaker = projectSnapshot.characters.firstOrNull { it.id == dialogue.speakerId }
+        val oldAudioPath = dialogue.audioPath
         viewModelScope.launch {
             val file = File(repository.mediaDir(), "tts_${UUID.randomUUID().toString().take(8)}.wav")
             try {
-                val lang = _currentProject.value.aiConfig?.language ?: VoiceCommandParser.detectLanguage(dialogue.text)
-                voiceProvider.synthesizeToWav(dialogue.text, lang, dialogue.speed, dialogue.pitch, file).fold(
+                val lang = resolveDialogueLanguage(dialogue.text)
+                val result = if (speaker != null) {
+                    val plan = VoiceProfileResolver.buildDeliveryPlan(
+                        character = speaker,
+                        emotionRaw = dialogue.emotion,
+                        locationId = targetScene.locationId,
+                        narrationMode = targetScene.narrationMode,
+                        deliveryContextRaw = dialogue.deliveryContext
+                    )
+                    voiceProvider.synthesizeToWavForPlan(dialogue.text, lang, plan, file)
+                } else {
+                    voiceProvider.synthesizeToWav(dialogue.text, lang, dialogue.speed, dialogue.pitch, file)
+                }
+                result.fold(
                     onSuccess = { dur ->
                         val resolvedIdx = _currentProject.value.scenes.indexOfFirst { it.id == targetSceneId }
                         val stillExists = resolvedIdx >= 0 &&
                             _currentProject.value.scenes[resolvedIdx].dialogues.any { it.id == dialogue.id }
                         if (stillExists) {
                             updateDialogue(resolvedIdx, dialogue.id) {
-                                it.copy(audioPath = file.absolutePath, audioDurationSec = dur)
+                                it.copy(
+                                    audioPath = file.absolutePath,
+                                    audioDurationSec = dur,
+                                    voiceId = speaker?.voiceId ?: it.voiceId,
+                                    audioHasBakedVoice = true
+                                )
+                            }
+                            if (!oldAudioPath.isNullOrBlank() && oldAudioPath != file.absolutePath &&
+                                File(oldAudioPath).name.startsWith("tts_")
+                            ) {
+                                try { File(oldAudioPath).delete() } catch (_: Exception) {}
                             }
                             showToast("ভয়েস WAV তৈরি হয়েছে (${"%.1f".format(dur)} সে.)")
                         } else {
@@ -3021,12 +3170,20 @@ class StudioViewModel(
                             seekMs = (activeDl.trimStartSec * 1000f).toInt()
                         )
                     } else if (_currentProject.value.settings.useTtsPreview) {
-                        voiceProvider.speakPreview(
-                            activeDl.text,
-                            _currentProject.value.aiConfig?.language ?: "Bangla",
-                            activeDl.speed,
-                            activeDl.pitch
-                        )
+                        val speaker = _currentProject.value.characters.firstOrNull { it.id == activeDl.speakerId }
+                        val lang = resolveDialogueLanguage(activeDl.text)
+                        if (speaker != null) {
+                            val plan = VoiceProfileResolver.buildDeliveryPlan(
+                                character = speaker,
+                                emotionRaw = activeDl.emotion,
+                                locationId = scene.locationId,
+                                narrationMode = scene.narrationMode,
+                                deliveryContextRaw = activeDl.deliveryContext
+                            )
+                            voiceProvider.speakPreviewForPlan(activeDl.text, lang, plan)
+                        } else {
+                            voiceProvider.speakPreview(activeDl.text, lang, activeDl.speed, activeDl.pitch)
+                        }
                     }
                 } else if (activeVoiceTrimEndMs > 0 && voicePlayer.currentPositionMs() >= activeVoiceTrimEndMs) {
                     voicePlayer.stop()

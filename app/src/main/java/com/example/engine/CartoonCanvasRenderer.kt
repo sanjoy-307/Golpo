@@ -133,6 +133,9 @@ object CartoonCanvasRenderer {
             canvas.save()
         }
 
+        // Clear canvas before transition so slide/zoom transitions never expose stale previous-frame ghosts
+        canvas.drawColor(Color.rgb(18, 18, 28))
+
         // Apply scene transition on entry
         applyTransition(canvas, w, h, scene.transition, localTimeSec)
 
@@ -145,7 +148,14 @@ object CartoonCanvasRenderer {
             -1f
         }
 
-        if (project.settings.visualStyle == "3d") {
+        val richCustomWorld3d = scene.locationId in setOf(
+            "desert", "hospital", "station", "historical", "futuristic",
+            "underground", "portal", "lab", "classroom", "observatory",
+            "rooftop", "space", "fantasy"
+        )
+        val hasRichArticulatedAction = scene.primaryAction in CharacterMotionAndPropRenderer.allMotionActions ||
+            scene.charPoses.values.any { it in CharacterMotionAndPropRenderer.allMotionActions }
+        if (project.settings.visualStyle == "3d" && !richCustomWorld3d && scene.moodId != "snow" && !hasRichArticulatedAction) {
             Scene3DRenderer.render3DFrame(
                 canvas = canvas,
                 width = width,
@@ -217,14 +227,21 @@ object CartoonCanvasRenderer {
         // Apply camera angle + camera movement transform (2D pipeline)
         applyCameraTransform(canvas, w, h, scene, progress, localTimeSec, activeSpeakerFracX, castListPreview.size)
 
+        val allActs = scene.charPoses.values + scene.primaryAction
         val isMotionScene = scene.cameraMovement in setOf("tracking", "follow", "orbit") ||
             scene.cameraAngle in setOf("front_track", "side_track", "rear_track", "action") ||
-            scene.primaryAction in setOf("ride", "run", "walk") ||
-            scene.charPoses.values.any { it in setOf("ride", "run") }
+            allActs.any { it in CharacterMotionAndPropRenderer.locomotionActions }
         val parallaxSpeed = when {
-            scene.primaryAction == "ride" || scene.charPoses.values.any { it == "ride" } -> 145f
-            scene.primaryAction == "run" || scene.charPoses.values.any { it == "run" } -> 98f
-            isMotionScene -> 62f
+            allActs.any { it == "fly_airplane" } -> 230f
+            allActs.any { it == "fly_helicopter" } -> 165f
+            allActs.any { it == "ride_train" } -> 210f
+            allActs.any { it in setOf("drive_car", "ride_bus", "ride_truck", "ride_motorcycle") } -> 185f
+            allActs.any { it == "ride_speedboat" } -> 175f
+            allActs.any { it == "ride" || it == "ride_rickshaw" } -> 145f
+            allActs.any { it == "run" } -> 108f
+            allActs.any { it in setOf("ride_boat", "ride_launch", "ride_ship") } -> 84f
+            allActs.any { it == "walk" } -> 64f
+            isMotionScene -> 58f
             else -> 0f
         }
 
@@ -241,8 +258,13 @@ object CartoonCanvasRenderer {
             drawParallaxForeground(canvas, w, h, scene.locationId, localTimeSec, parallaxSpeed)
         }
 
-        // 2. Non-overlapping background props placed behind characters (cake & cinematic VFX render in foreground passes)
-        drawProps(canvas, w, h, scene.props.filter { it != "cake" && it !in CinematicVfxRenderer.vfxPropIds }, isIndoor, localTimeSec)
+        // 2. Non-overlapping background props placed behind characters (cake & cinematic VFX render in foreground passes; skip redundant tiny door inside portal archway)
+        val filteredProps = scene.props.filter { p ->
+            p != "cake" &&
+                p !in CinematicVfxRenderer.vfxPropIds &&
+                !(scene.locationId == "portal" && p == "door_mystery")
+        }
+        drawProps(canvas, w, h, filteredProps, isIndoor, localTimeSec)
 
         // 3. Characters sorted by depth
         val castList = scene.castIds.mapNotNull { charMap[it] }.ifEmpty {
@@ -264,30 +286,37 @@ object CartoonCanvasRenderer {
             w * (sX + (eX - sX) * progress).coerceIn(0.08f, 0.92f)
         }
 
+        val primaryIsVehicle = scene.primaryAction in CharacterMotionAndPropRenderer.vehicleActions
+        val drawnSharedProps = mutableSetOf<String>()
         sortedCast.forEach { (idx, depth, ch) ->
+            val explicitPose = scene.charPoses[ch.id]
+            val action = explicitPose
+                ?: if (ch.id == activeSpeakerId) scene.primaryAction else "stand"
+            // Never float un-posed bystanders in water/sky/road when the cast is riding inside a moving vehicle!
+            if (primaryIsVehicle && ch.id != scene.primarySpeakerId && explicitPose == null) {
+                return@forEach
+            }
             val defaultX = (idx + 1f) / (castList.size + 1f)
             val startX = scene.charStartX[ch.id] ?: defaultX
             val endX = scene.charEndX[ch.id] ?: startX
             val posXFrac = startX + (endX - startX) * progress
             val cx = w * posXFrac.coerceIn(0.08f, 0.92f)
             val cy = groundY + (depth - 0.5f) * h * 0.14f
-
-            val action = scene.charPoses[ch.id]
-                ?: if (ch.id == activeSpeakerId) scene.primaryAction else "stand"
             val isSpeaking = ch.id == activeSpeakerId && activeDialogue != null && activeDialogue.text.isNotBlank()
             val dialogueEmo = activeDialogue?.emotion.orEmpty()
             val expression = when {
                 isSpeaking && dialogueEmo.isNotBlank() -> dialogueEmo
                 action == "smile" || action == "laugh" || action == "dance" || action == "clap" -> "happy"
                 action == "jump" -> if (dialogueEmo in setOf("scared", "surprise")) dialogueEmo else "excited"
-                action == "cry" -> "sad"
+                action == "cry" -> "crying"
                 action == "angry" -> "angry"
                 action == "surprise" -> "surprise"
                 action == "react" -> dialogueEmo.takeIf { it != "neutral" } ?: "surprise"
                 action == "duck" -> "scared"
                 action == "wave" && dialogueEmo in setOf("happy", "excited", "funny") -> "happy"
-                action in setOf("stand", "look") && dialogueEmo in setOf("happy", "excited") -> "happy"
-                action in setOf("stand", "look") && dialogueEmo in setOf("sad", "emotional") -> "sad"
+                action in setOf("stand", "look") && dialogueEmo in setOf("happy", "excited", "laughing") -> "happy"
+                action in setOf("stand", "look") && dialogueEmo in setOf("sad", "emotional", "crying") -> "sad"
+                action in setOf("stand", "look") && dialogueEmo in setOf("fear", "scared", "nervous") -> "scared"
                 else -> "neutral"
             }
             // Listener looks gently toward speaker for natural character interaction
@@ -300,23 +329,59 @@ object CartoonCanvasRenderer {
             } else 0f
 
             // Ground dust puffs for moving/riding/running characters outdoors
-            if (!isIndoor && action in setOf("ride", "run", "walk")) {
-                drawDustPuffs(canvas, cx, cy, unitScale * ch.heightScale, localTimeSec, action)
+            val charScale = unitScale * ch.heightScale * (0.9f + depth * 0.22f)
+            if (!isIndoor && action in setOf("ride", "run", "walk", "drive_car", "ride_rickshaw", "ride_motorcycle", "ride_bus", "ride_truck")) {
+                drawDustPuffs(canvas, cx, cy, unitScale * ch.heightScale, localTimeSec, if (action in setOf("drive_car", "ride_rickshaw", "ride_motorcycle", "ride_bus", "ride_truck")) "ride" else action)
             }
+
+            // World-anchored interactive props behind character — draw shared door/board/stairs ONCE per frame in group shots!
+            val sharedPropKey = when (action) {
+                "open_door", "close_door" -> "door"
+                "write" -> "board"
+                "climb_stairs", "climb_stairs_down" -> "stairs"
+                "pickup", "putdown" -> "parcel"
+                else -> null
+            }
+            val rawStartX = scene.charStartX[ch.id] ?: defaultX
+            val rawEndX = scene.charEndX[ch.id] ?: rawStartX
+            if (sharedPropKey == null || drawnSharedProps.add(sharedPropKey)) {
+                CharacterMotionAndPropRenderer.drawActionBackdropProp(
+                    canvas = canvas,
+                    action = action,
+                    cx = cx,
+                    baseFootY = cy,
+                    startX = rawStartX,
+                    endX = rawEndX,
+                    w = w,
+                    s = charScale,
+                    progress = progress,
+                    t = localTimeSec,
+                    locationId = scene.locationId
+                )
+            }
+
+            // Vertical elevation offset (stairs rise/descend; water craft float on river; air craft fly in sky!)
+            val worldOffsetY = when {
+                action in ExtendedVehicleRenderer.airVehicleActions -> -h * 0.34f
+                action in ExtendedVehicleRenderer.waterVehicleActions && scene.locationId in setOf("river", "barishal", "mymen", "coxs", "ctg") -> -h * 0.12f
+                else -> 0f
+            }
+            val elevOffsetY = CharacterMotionAndPropRenderer.computeElevationOffset(action, progress, charScale) + worldOffsetY
 
             drawCharacter(
                 canvas = canvas,
                 character = ch,
                 cx = cx,
-                footY = cy,
-                baseScale = unitScale * ch.heightScale * (0.9f + depth * 0.22f),
+                footY = cy + elevOffsetY,
+                baseScale = charScale,
                 action = action,
                 expression = expression,
                 lookAtSign = lookAtSign,
                 isSpeaking = isSpeaking,
                 t = localTimeSec,
                 visualStyle = project.settings.visualStyle,
-                mouthOpenness = if (isSpeaking) activeMouthOpenness else 0f
+                mouthOpenness = if (isSpeaking) activeMouthOpenness else 0f,
+                progress = progress
             )
         }
 
@@ -328,11 +393,12 @@ object CartoonCanvasRenderer {
         // 3c. Original cinematic VFX pass (energy shields, beams, shockwaves, vortex, crimson eruption, smoke, lightning)
         CinematicVfxRenderer.drawCinematicVfxOverlay(canvas, w, h, scene.props, localTimeSec)
 
-        // 4. Weather effects (NEVER inside room/office!)
+        // 4. Weather effects (NEVER inside room/office/hospital!)
         if (!isIndoor) {
             when (scene.moodId) {
                 "rain" -> drawRain(canvas, w, h, localTimeSec)
                 "fog" -> drawFog(canvas, w, h, localTimeSec)
+                "snow" -> drawSnow(canvas, w, h, localTimeSec)
             }
         }
 
@@ -341,10 +407,10 @@ object CartoonCanvasRenderer {
 
         canvas.restoreToCount(layerSaveCount)
 
-        // Apply fade / crossfade transition overlay after restoring layer
-        if ((scene.transition == "fade" || scene.transition == "crossfade") && localTimeSec < 0.55f) {
-            val tp = (localTimeSec / 0.55f).coerceIn(0f, 1f)
-            val maxAlpha = if (scene.transition == "crossfade") 180f else 235f
+        // Apply snappy fade / crossfade transition overlay (avoiding pitch-black start frame)
+        if ((scene.transition == "fade" || scene.transition == "crossfade") && localTimeSec < 0.35f) {
+            val tp = (localTimeSec / 0.35f).coerceIn(0f, 1f)
+            val maxAlpha = if (scene.transition == "crossfade") 130f else 165f
             val alpha = ((1f - tp) * maxAlpha).toInt().coerceIn(0, 255)
             val rgb = if (scene.transition == "crossfade") Color.argb(alpha, 24, 18, 36) else Color.argb(alpha, 0, 0, 0)
             canvas.drawColor(rgb)
@@ -520,7 +586,10 @@ object CartoonCanvasRenderer {
         if (transition == "none" || localTimeSec >= dur) return
         val p = (localTimeSec / dur).coerceIn(0f, 1f)
         when (transition) {
-            "slide" -> canvas.translate(w * (1f - p) * 0.35f, 0f)
+            "slide" -> {
+                val eased = 1f - (1f - p) * (1f - p)
+                canvas.translate(w * (1f - eased) * 0.22f, 0f)
+            }
             "zoom" -> {
                 val s = 0.88f + 0.12f * p
                 canvas.scale(s, s, w / 2f, h / 2f)
@@ -541,19 +610,19 @@ object CartoonCanvasRenderer {
         activeSpeakerFracX: Float? = null,
         castCount: Int = 2
     ) {
-        val crowdDamp = if (castCount >= 4) 0.78f else 1.0f
+        val crowdDamp = if (castCount >= 3) 0.78f else 1.0f
         val angleZoom = when (scene.cameraAngle) {
             "establishing" -> 1.0f
-            "medium" -> 1.12f
-            "closeup" -> 1.32f
-            "extreme_closeup" -> 1.52f
+            "medium" -> if (castCount >= 3) 1.05f else 1.12f
+            "closeup" -> if (castCount >= 3) 1.10f else 1.32f
+            "extreme_closeup" -> if (castCount >= 3) 1.16f else 1.52f
             "top" -> 1.06f
             "side" -> 1.08f
             "front" -> 1.10f
             "front_track" -> 1.16f
             "side_track" -> 1.12f
             "rear_track" -> 1.14f
-            "action" -> if (castCount >= 4) 1.04f else 1.14f
+            "action" -> if (castCount >= 3) 1.04f else 1.14f
             "low_angle" -> 1.04f
             "high_angle" -> 1.04f
             "aerial" -> 1.0f
@@ -594,22 +663,25 @@ object CartoonCanvasRenderer {
         }
         val isTightShot = scene.cameraAngle == "closeup" || scene.cameraAngle == "extreme_closeup"
         val maxZoomCap = when (scene.cameraAngle) {
-            "extreme_closeup" -> 1.85f
-            "closeup" -> 1.55f
-            else -> if (castCount >= 4) 1.24f else 1.55f
+            "extreme_closeup" -> if (castCount >= 3) 1.18f else 1.85f
+            "closeup" -> if (castCount >= 3) 1.14f else 1.55f
+            else -> if (castCount >= 3) 1.16f else 1.55f
         }
         val totalZoom = (angleZoom * moveZoom * scene.cameraZoom).coerceIn(1.0f, maxZoomCap)
-        // Frame close-ups around the active speaker so they are never cropped off the edge.
+        // Frame close-ups gently around the active speaker without slicing neighbors off-screen in group scenes.
         val focusXFrac = if (isTightShot && activeSpeakerFracX != null) {
             val weight = ((totalZoom - 1.0f) / 0.55f).coerceIn(0f, 1f)
             val blended = 0.5f + (activeSpeakerFracX - 0.5f) * weight
-            blended.coerceIn(0.24f, 0.76f)
+            if (castCount >= 3) blended.coerceIn(0.42f, 0.58f) else blended.coerceIn(0.24f, 0.76f)
         } else 0.5f
         val focusY = if (isTightShot) h * 0.48f else h * 0.5f
         val offsetX = (scene.cameraPanX / 100f) * w * 0.15f + movePanX
+        // Guarantee edge-safe overscan so pan/follow/tracking/tilt/orbit NEVER expose dark canvas borders!
+        val overscanZoom = 1.0f + (abs(offsetX) / w) * 2.15f + (abs(movePanY) / h) * 2.15f + abs(angleTilt) * 0.025f
+        val safeZoom = max(totalZoom, overscanZoom)
         canvas.translate(offsetX, movePanY)
         canvas.rotate(angleTilt, w / 2f, h / 2f)
-        canvas.scale(totalZoom, totalZoom, w * focusXFrac, focusY)
+        canvas.scale(safeZoom, safeZoom, w * focusXFrac, focusY)
     }
 
     private fun drawCenterCropBitmap(canvas: Canvas, bmp: Bitmap, w: Float, h: Float) {
@@ -640,19 +712,23 @@ object CartoonCanvasRenderer {
         // Sky colors by mood
         val (skyTop, skyBot) = when {
             loc == "space" -> Color.parseColor("#080B1C") to Color.parseColor("#1D1942")
+            mood == "dawn" -> Color.parseColor("#3E4B8E") to Color.parseColor("#FFB5A7")
             mood == "morning" -> Color.parseColor("#5BB8F5") to Color.parseColor("#FFE8C8")
+            mood == "sunset" -> Color.parseColor("#6A2C70") to Color.parseColor("#FF6F59")
             mood == "evening" -> Color.parseColor("#473C8B") to Color.parseColor("#FF9A5C")
             mood == "night" -> Color.parseColor("#0C1433") to Color.parseColor("#24345C")
             mood == "rain" -> Color.parseColor("#4B5B6B") to Color.parseColor("#8A99A8")
             mood == "fog" -> Color.parseColor("#9BA8B4") to Color.parseColor("#E3E8ED")
+            mood == "snow" -> Color.parseColor("#6E879E") to Color.parseColor("#D8E6F2")
             else -> Color.parseColor("#3FA9F5") to Color.parseColor("#CFEFFF")
         }
         paint.shader = LinearGradient(0f, 0f, 0f, h * 0.72f, skyTop, skyBot, Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, w, h, paint)
         paint.shader = null
 
-        // Sun / Moon / Stars
-        if (loc == "space" || mood == "night") {
+        val isEnclosedWorld = loc == "underground" || loc == "lab" || loc == "classroom" || loc == "hospital"
+        // Sun / Moon / Stars (skip for enclosed indoor/underground worlds)
+        if (!isEnclosedWorld && (loc == "space" || mood == "night")) {
             paint.color = Color.WHITE
             for (i in 0..38) {
                 val sx = ((i * 97 + 13) % 100) / 100f * w
@@ -664,21 +740,33 @@ object CartoonCanvasRenderer {
             paint.alpha = 255
             paint.color = Color.parseColor("#FFF5CC")
             canvas.drawCircle(w * 0.78f, h * 0.16f, min(w, h) * 0.065f, paint)
-        } else if (mood != "rain" && mood != "fog") {
-            val sunColor = if (mood == "evening") Color.parseColor("#FFBC5E") else Color.parseColor("#FFE46B")
+        } else if (!isEnclosedWorld && mood != "rain" && mood != "fog" && mood != "snow") {
+            val sunColor = when (mood) {
+                "sunset" -> Color.parseColor("#FF784F")
+                "dawn" -> Color.parseColor("#FFD1A6")
+                "evening" -> Color.parseColor("#FFBC5E")
+                else -> Color.parseColor("#FFE46B")
+            }
             paint.color = sunColor
-            val sunY = if (mood == "evening") h * 0.36f else h * 0.18f
+            val sunY = when (mood) {
+                "sunset" -> h * 0.46f
+                "dawn" -> h * 0.42f
+                "evening" -> h * 0.36f
+                else -> h * 0.18f
+            }
             canvas.drawCircle(w * 0.78f, sunY, min(w, h) * 0.075f, paint)
         }
 
-        // Drifting clouds (except space)
-        if (loc != "space") {
-            val cloudAlpha = if (mood == "night") 65 else if (mood == "rain") 190 else 230
+        // Drifting clouds (except space and enclosed worlds)
+        if (loc != "space" && !isEnclosedWorld) {
+            val cloudAlpha = if (mood == "night") 65 else if (mood == "rain" || mood == "snow") 190 else 230
             paint.color = if (mood == "rain") Color.argb(cloudAlpha, 110, 122, 136) else Color.argb(cloudAlpha, 255, 255, 255)
             val drift = (t * 14f) % (w + 260f)
             drawCloud(canvas, ((w * 0.15f + drift) % (w + 180f)) - 90f, h * 0.16f, min(w, h) * 0.06f, paint)
             drawCloud(canvas, ((w * 0.55f + drift * 0.7f) % (w + 180f)) - 90f, h * 0.24f, min(w, h) * 0.048f, paint)
         }
+        // Reset alpha so subsequent world background shaders draw at 100% opacity!
+        paint.alpha = 255
 
         val horizon = h * 0.62f
 
@@ -866,7 +954,8 @@ object CartoonCanvasRenderer {
                 canvas.drawRect(0f, horizon, w, h, paint)
             }
 
-            "lab", "classroom", "portal", "underground", "rooftop", "observatory" -> {
+            "lab", "classroom", "portal", "underground", "rooftop", "observatory",
+            "desert", "hospital", "station", "historical", "futuristic" -> {
                 AdvancedStoryRenderer.drawWorldBackground(canvas, w, h, loc, mood, horizon, t, paint)
             }
 
@@ -931,13 +1020,26 @@ object CartoonCanvasRenderer {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val fastShift = (t * speed * 1.15f) % w
         val isRoad = loc in setOf("vroad", "croad", "city", "dhaka", "traffic")
+        val noGrassWorld = loc in setOf("desert", "futuristic", "space", "lab", "hospital", "station", "underground", "portal", "rooftop", "observatory", "historical")
         if (isRoad) {
             paint.color = Color.argb(145, 255, 240, 200)
             for (i in 0..5) {
                 val sx = ((i * (w / 4f) - fastShift) % (w + 120f) + (w + 120f)) % (w + 120f) - 60f
                 canvas.drawRoundRect(RectF(sx, h * 0.84f, sx + w * 0.09f, h * 0.855f), 4f, 4f, paint)
             }
-        } else {
+        } else if (loc == "desert") {
+            paint.color = Color.argb(115, 212, 160, 88)
+            for (i in 0..6) {
+                val gx = ((i * (w / 5f) - fastShift) % (w + 80f) + (w + 80f)) % (w + 80f) - 40f
+                canvas.drawOval(RectF(gx, h * 0.85f, gx + 28f, h * 0.87f), paint)
+            }
+        } else if (loc == "futuristic") {
+            paint.color = Color.argb(120, 0, 229, 255)
+            for (i in 0..5) {
+                val gx = ((i * (w / 4.5f) - fastShift) % (w + 90f) + (w + 90f)) % (w + 90f) - 45f
+                canvas.drawRect(gx, h * 0.85f, gx + 26f, h * 0.858f, paint)
+            }
+        } else if (!noGrassWorld) {
             // Passing foreground grass blades/tufts for convincing motion depth
             paint.color = Color.argb(120, 46, 125, 50)
             for (i in 0..7) {
@@ -988,21 +1090,21 @@ object CartoonCanvasRenderer {
     ) {
         when (lighting) {
             "golden" -> {
-                canvas.drawColor(Color.argb(30, 255, 190, 92))
+                canvas.drawColor(Color.argb(20, 255, 195, 110))
                 if (!isIndoor) {
                     val beam = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         shader = LinearGradient(
-                            w * 0.85f, 0f, w * 0.15f, h * 0.78f,
-                            intArrayOf(Color.argb(65, 255, 238, 175), Color.TRANSPARENT),
+                            w * 0.90f, 0f, w * 0.48f, h * 0.56f,
+                            intArrayOf(Color.argb(28, 255, 240, 190), Color.TRANSPARENT),
                             null, Shader.TileMode.CLAMP
                         )
                     }
-                    val sway = sin(t * 0.9f) * w * 0.03f
+                    val sway = sin(t * 0.8f) * w * 0.02f
                     val path = Path().apply {
                         moveTo(w * 0.72f + sway, 0f)
-                        lineTo(w * 0.96f + sway, 0f)
-                        lineTo(w * 0.42f, h * 0.82f)
-                        lineTo(w * 0.08f, h * 0.82f)
+                        lineTo(w * 0.98f + sway, 0f)
+                        lineTo(w * 0.62f, h * 0.62f)
+                        lineTo(w * 0.36f, h * 0.62f)
                         close()
                     }
                     canvas.drawPath(path, beam)
@@ -1035,43 +1137,107 @@ object CartoonCanvasRenderer {
     }
 
     private fun drawInteriorRoom(canvas: Canvas, w: Float, h: Float, isOffice: Boolean, mood: String, paint: Paint) {
-        // Warm indoor wall (no outdoor sky gap, no indoor rain!)
-        paint.color = if (isOffice) Color.parseColor("#E5E9F0") else Color.parseColor("#F7EFE1")
+        // Warm indoor wall gradient (no outdoor sky gap, no indoor rain!)
+        paint.shader = LinearGradient(
+            0f, 0f, 0f, h * 0.72f,
+            if (isOffice) Color.parseColor("#EEF2F7") else Color.parseColor("#FCF5E8"),
+            if (isOffice) Color.parseColor("#D6DEE8") else Color.parseColor("#EADCC5"),
+            Shader.TileMode.CLAMP
+        )
         canvas.drawRect(0f, 0f, w, h * 0.72f, paint)
-        // Baseboard
-        paint.color = Color.parseColor("#C7B59B")
-        canvas.drawRect(0f, h * 0.69f, w, h * 0.72f, paint)
-        // Floor
-        paint.color = if (isOffice) Color.parseColor("#A7B0BC") else Color.parseColor("#D4A97A")
-        canvas.drawRect(0f, h * 0.72f, w, h, paint)
+        paint.shader = null
 
-        // Window showing exterior mood light
-        val winColor = when (mood) {
-            "night" -> Color.parseColor("#1C2C54")
-            "evening" -> Color.parseColor("#F7A56B")
-            "rain" -> Color.parseColor("#6D7F91")
-            else -> Color.parseColor("#8AD0F8")
+        // Baseboard & wainscot stripe
+        paint.color = if (isOffice) Color.parseColor("#B5C0CC") else Color.parseColor("#C7B090")
+        canvas.drawRect(0f, h * 0.68f, w, h * 0.72f, paint)
+        // Floor with subtle wood planks
+        paint.color = if (isOffice) Color.parseColor("#9DA8B5") else Color.parseColor("#C99E6F")
+        canvas.drawRect(0f, h * 0.72f, w, h, paint)
+        paint.color = Color.argb(38, 70, 44, 22)
+        for (i in 1..4) {
+            val fy = h * (0.72f + i * 0.056f)
+            canvas.drawLine(0f, fy, w, fy, paint)
         }
-        val winRect = RectF(w * 0.60f, h * 0.18f, w * 0.88f, h * 0.48f)
-        paint.color = winColor
+
+        // Window showing exterior mood light + curtains
+        val winTopColor = when (mood) {
+            "night" -> Color.parseColor("#132042")
+            "evening" -> Color.parseColor("#6A4C93")
+            "rain" -> Color.parseColor("#546678")
+            else -> Color.parseColor("#69BCEB")
+        }
+        val winBotColor = when (mood) {
+            "night" -> Color.parseColor("#2A3F6E")
+            "evening" -> Color.parseColor("#F7A56B")
+            "rain" -> Color.parseColor("#8A9BAE")
+            else -> Color.parseColor("#CDEEFF")
+        }
+        val winRect = RectF(w * 0.62f, h * 0.14f, w * 0.87f, h * 0.44f)
+        paint.shader = LinearGradient(0f, winRect.top, 0f, winRect.bottom, winTopColor, winBotColor, Shader.TileMode.CLAMP)
         canvas.drawRect(winRect, paint)
+        paint.shader = null
+        if (mood == "night") {
+            paint.color = Color.parseColor("#FFF5CC")
+            canvas.drawCircle(winRect.left + winRect.width() * 0.72f, winRect.top + winRect.height() * 0.30f, min(w, h) * 0.025f, paint)
+        } else if (mood == "rain") {
+            paint.color = Color.argb(140, 220, 238, 255)
+            paint.strokeWidth = 2f
+            for (r in 0..7) {
+                val rx = winRect.left + 12f + r * (winRect.width() / 8.5f)
+                canvas.drawLine(rx, winRect.top + 8f + (r % 2) * 18f, rx - 6f, winRect.top + 32f + (r % 2) * 18f, paint)
+            }
+        }
         val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#7D5A44")
+            color = Color.parseColor("#6E4B37")
             style = Paint.Style.STROKE
-            strokeWidth = 8f
+            strokeWidth = 6f
         }
         canvas.drawRect(winRect, framePaint)
         canvas.drawLine(winRect.centerX(), winRect.top, winRect.centerX(), winRect.bottom, framePaint)
         canvas.drawLine(winRect.left, winRect.centerY(), winRect.right, winRect.centerY(), framePaint)
+        // Soft side curtains
+        paint.color = if (isOffice) Color.parseColor("#90A4AE") else Color.parseColor("#C97B63")
+        canvas.drawRoundRect(RectF(winRect.left - w * 0.022f, winRect.top - 6f, winRect.left + w * 0.018f, winRect.bottom + 14f), 6f, 6f, paint)
+        canvas.drawRoundRect(RectF(winRect.right - w * 0.018f, winRect.top - 6f, winRect.right + w * 0.022f, winRect.bottom + 14f), 6f, 6f, paint)
 
-        // Wall art / whiteboard
-        paint.color = if (isOffice) Color.WHITE else Color.parseColor("#E05263")
-        canvas.drawRoundRect(RectF(w * 0.12f, h * 0.22f, w * 0.42f, h * 0.44f), 10f, 10f, paint)
+        // Framed landscape artwork (replaces blank solid red box!)
+        val artRect = RectF(w * 0.14f, h * 0.16f, w * 0.40f, h * 0.37f)
+        paint.color = if (isOffice) Color.WHITE else Color.parseColor("#9AD0EC")
+        canvas.drawRoundRect(artRect, 8f, 8f, paint)
+        if (isOffice) {
+            paint.color = Color.parseColor("#4A6572")
+            for (l in 0..3) {
+                val ly = artRect.top + artRect.height() * (0.24f + l * 0.18f)
+                canvas.drawRect(artRect.left + 14f, ly, artRect.right - (if (l == 3) 48f else 20f), ly + 5f, paint)
+            }
+        } else {
+            // Simple peaceful village hills inside frame
+            paint.color = Color.parseColor("#FFE28A")
+            canvas.drawCircle(artRect.left + artRect.width() * 0.72f, artRect.top + artRect.height() * 0.32f, artRect.height() * 0.14f, paint)
+            paint.color = Color.parseColor("#4E9F68")
+            val hill = Path().apply {
+                moveTo(artRect.left, artRect.bottom)
+                lineTo(artRect.left + artRect.width() * 0.36f, artRect.top + artRect.height() * 0.48f)
+                lineTo(artRect.left + artRect.width() * 0.72f, artRect.top + artRect.height() * 0.68f)
+                lineTo(artRect.right, artRect.top + artRect.height() * 0.52f)
+                lineTo(artRect.right, artRect.bottom)
+                close()
+            }
+            canvas.drawPath(hill, paint)
+        }
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 5f
         paint.color = Color.parseColor("#5C4332")
-        canvas.drawRoundRect(RectF(w * 0.12f, h * 0.22f, w * 0.42f, h * 0.44f), 10f, 10f, paint)
+        canvas.drawRoundRect(artRect, 8f, 8f, paint)
         paint.style = Paint.Style.FILL
+
+        // Decorative wall shelf & tiny indoor books
+        val shelfY = h * 0.52f
+        paint.color = Color.parseColor("#6E4B37")
+        canvas.drawRect(w * 0.12f, shelfY, w * 0.36f, shelfY + 6f, paint)
+        paint.color = Color.parseColor("#D95D5D"); canvas.drawRect(w * 0.15f, shelfY - 22f, w * 0.18f, shelfY, paint)
+        paint.color = Color.parseColor("#3D7EB8"); canvas.drawRect(w * 0.185f, shelfY - 28f, w * 0.215f, shelfY, paint)
+        paint.color = Color.parseColor("#4E9F68"); canvas.drawRect(w * 0.22f, shelfY - 19f, w * 0.25f, shelfY, paint)
     }
 
     private fun drawCloud(canvas: Canvas, cx: Float, cy: Float, r: Float, paint: Paint) {
@@ -1270,9 +1436,8 @@ object CartoonCanvasRenderer {
                     paint.color = Color.parseColor("#2E8B57")
                     canvas.drawCircle(px, py - unit * 0.55f, unit * 0.30f, paint)
                 }
-                "boat" -> {
-                    paint.color = Color.parseColor("#6D4C41")
-                    canvas.drawArc(RectF(px - unit, py - unit * 0.6f, px + unit, py + unit * 0.1f), 0f, 180f, true, paint)
+                "boat", "rickshaw" -> {
+                    CharacterMotionAndPropRenderer.drawAnimatedStandaloneProp(canvas, prop, px, py, unit, t, paint)
                 }
                 "mosque" -> {
                     paint.color = Color.WHITE
@@ -1284,13 +1449,12 @@ object CartoonCanvasRenderer {
                     AdvancedStoryRenderer.drawStoryProp(canvas, prop, px, py, unit, t, paint)
                 }
                 else -> {
-                    // Clean stylized label pill for secondary props (cow, goat, rickshaw, tea stall, etc.)
+                    // Clean stylized label pill for secondary props (cow, goat, tea stall, etc.)
                     paint.color = Color.argb(210, 255, 250, 240)
                     val emoji = when (prop) {
                         "cow" -> "🐄"
                         "goat" -> "🐐"
                         "hen" -> "🐓"
-                        "rickshaw" -> "🛺"
                         "tea" -> "🍵"
                         "well" -> "🪣"
                         "tube" -> "💧"
@@ -1316,7 +1480,8 @@ object CartoonCanvasRenderer {
         isSpeaking: Boolean,
         t: Float,
         visualStyle: String,
-        mouthOpenness: Float = -1f
+        mouthOpenness: Float = -1f,
+        progress: Float = 0.5f
     ) {
         val customImg = loadBitmapCached(character.customImagePath)
         if (customImg == null && CinematicVfxRenderer.isSpecialSilhouette(character.species)) {
@@ -1335,21 +1500,50 @@ object CartoonCanvasRenderer {
             )
             return
         }
+        // Full animated moving vehicles (all 14 classes except bicycle handled below)
+        if (action in setOf("drive_car", "ride_boat", "ride_rickshaw") || action in ExtendedVehicleRenderer.extendedVehicleActions) {
+            CharacterMotionAndPropRenderer.drawMovingVehicle(
+                canvas = canvas,
+                action = action,
+                cx = cx,
+                footY = footY,
+                s = baseScale,
+                t = t,
+                flipLeft = character.faceDirection == "left",
+                shirtColor = parseColor(character.shirtColorHex, Color.parseColor("#2E9B5F")),
+                skinColor = parseColor(character.skinColorHex, Color.parseColor("#E0AC82")),
+                hairColor = parseColor(character.hairColorHex, Color.parseColor("#222222")),
+                isSpeaking = isSpeaking,
+                mouthOpenness = mouthOpenness
+            )
+            return
+        }
         val isRiding = action == "ride"
+        val interactionDropY = CharacterMotionAndPropRenderer.computeBodyDropY(action, progress, t, baseScale)
         val bobY = when (action) {
             "jump" -> -abs(sin(t * 6.5f)) * 34f * baseScale
             "dance" -> -abs(sin(t * 9.5f)) * 18f * baseScale
             "laugh" -> -abs(sin(t * 14f)) * 9f * baseScale
-            "run" -> -abs(sin(t * 10f)) * 14f * baseScale
-            "walk" -> -abs(sin(t * 6f)) * 7f * baseScale
+            "run" -> -abs(sin(t * 10.5f)) * 15f * baseScale
+            "walk" -> -abs(sin(t * 6.5f)) * 8f * baseScale
             "ride" -> -abs(sin(t * 12f)) * 4.5f * baseScale - 24f * baseScale
             "duck" -> 22f * baseScale
-            "sit" -> 28f * baseScale
+            "sit", "stand_up", "pickup", "putdown", "climb_stairs", "climb_stairs_down", "write", "read", "eat", "open_door", "close_door" -> interactionDropY
             "react" -> -abs(sin(t * 8f)) * 8f * baseScale
             else -> sin(t * 2.2f) * 2.5f * baseScale
         }
         val bodyLean = when (action) {
-            "run" -> 8f
+            "run" -> 11f + sin(t * 10.5f) * 2.5f
+            "walk" -> 3.5f + sin(t * 6.5f) * 1.4f
+            "climb_stairs" -> 9f
+            "climb_stairs_down" -> -6f
+            "pickup", "putdown" -> sin(progress.coerceIn(0f, 1f) * PI.toFloat()) * 22f
+            "open_door" -> 6f * ((progress - 0.1f) / 0.5f).coerceIn(0f, 1f)
+            "close_door" -> 6f * (1f - ((progress - 0.1f) / 0.5f).coerceIn(0f, 1f))
+            "turn" -> sin(progress.coerceIn(0f, 1f) * PI.toFloat() * 2f) * 8f
+            "look" -> sin(t * 2.6f) * 4.5f
+            "write" -> 4f + sin(t * 5f) * 1.2f
+            "read" -> 3f
             "ride" -> 11f + sin(t * 6f) * 1.8f
             "dance" -> sin(t * 6.5f) * 11f
             "laugh" -> -6f + sin(t * 16f) * 4f
@@ -1414,51 +1608,259 @@ object CartoonCanvasRenderer {
         val headY = -138f * s
         val headR = 25f * s
 
-        // Legs (pedaling motion during ride!)
-        val legSwing = when (action) {
-            "run" -> sin(t * 11f) * 14f * s
-            "walk" -> sin(t * 6.5f) * 12f * s
-            "ride" -> sin(t * 10f) * 10f * s
-            else -> 0f
-        }
-        fill.color = pants
-        if (!isRiding && (character.outfitType == "lungi" || character.outfitType == "saree" || character.outfitType == "burqa" || character.outfitType == "frock")) {
+        // Articulated two-segment legs (hip -> knee -> ankle -> shoe) for real walk/run/climb/ride/sit cycles!
+        val shoeRight = facingSign >= 0f
+        val isSeatedPose = action == "sit" || (action == "stand_up" && progress < 0.65f)
+        val useSkirt = !isRiding && !isSeatedPose && action !in setOf("run", "climb_stairs", "pickup", "putdown") &&
+            (character.outfitType == "lungi" || character.outfitType == "saree" || character.outfitType == "burqa" || character.outfitType == "frock")
+        if (useSkirt) {
+            val legSwing = if (action == "walk") sin(t * 6.5f) * 10f * s else 0f
+            fill.color = pants
             val skirtRect = RectF(-bodyW * 0.56f, hipY - 8f * s, bodyW * 0.56f, -6f * s)
             canvas.drawRoundRect(skirtRect, 14f * s, 14f * s, fill)
             canvas.drawRoundRect(skirtRect, 14f * s, 14f * s, stroke)
+            fill.color = Color.parseColor("#2E2B33")
+            canvas.drawOval(RectF(-bodyW * 0.44f + legSwing * 0.5f, -8f * s, -2f * s + legSwing * 0.5f, 3f * s), fill)
+            canvas.drawOval(RectF(2f * s - legSwing * 0.5f, -8f * s, bodyW * 0.44f - legSwing * 0.5f, 3f * s), fill)
         } else {
-            val legBot = if (isRiding) -10f * s else -4f * s
-            val leftLeg = RectF(-bodyW * 0.42f + legSwing * 0.5f, hipY, -4f * s + legSwing * 0.5f, legBot)
-            val rightLeg = RectF(4f * s - legSwing * 0.5f, hipY, bodyW * 0.42f - legSwing * 0.5f, legBot)
-            canvas.drawRoundRect(leftLeg, 8f * s, 8f * s, fill)
-            canvas.drawRoundRect(rightLeg, 8f * s, 8f * s, fill)
-            canvas.drawRoundRect(leftLeg, 8f * s, 8f * s, stroke)
-            canvas.drawRoundRect(rightLeg, 8f * s, 8f * s, stroke)
+            val lHipX = -bodyW * 0.24f
+            val rHipX = bodyW * 0.24f
+            when (action) {
+                "run" -> {
+                    val ph = t * 10.5f
+                    val sL = sin(ph); val sR = -sL
+                    val cL = max(0f, cos(ph)); val cR = max(0f, -cos(ph))
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, lHipX, hipY,
+                        lHipX + sL * 15f * s + 5f * s, hipY + 23f * s - cL * 7f * s,
+                        lHipX + sL * 24f * s - cL * 8f * s, -3f * s - cL * 14f * s,
+                        s, pants, stroke, shoeFacingRight = shoeRight
+                    )
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, rHipX, hipY,
+                        rHipX + sR * 15f * s + 5f * s, hipY + 23f * s - cR * 7f * s,
+                        rHipX + sR * 24f * s - cR * 8f * s, -3f * s - cR * 14f * s,
+                        s, pants, stroke, shoeFacingRight = shoeRight
+                    )
+                }
+                "walk" -> {
+                    val ph = t * 6.5f
+                    val sL = sin(ph); val sR = -sL
+                    val liftL = max(0f, cos(ph)); val liftR = max(0f, -cos(ph))
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, lHipX, hipY,
+                        lHipX + sL * 11f * s + 2f * s, hipY + 24f * s - liftL * 4f * s,
+                        lHipX + sL * 17f * s, -3f * s - liftL * 9f * s,
+                        s, pants, stroke, shoeFacingRight = shoeRight
+                    )
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, rHipX, hipY,
+                        rHipX + sR * 11f * s + 2f * s, hipY + 24f * s - liftR * 4f * s,
+                        rHipX + sR * 17f * s, -3f * s - liftR * 9f * s,
+                        s, pants, stroke, shoeFacingRight = shoeRight
+                    )
+                }
+                "climb_stairs", "climb_stairs_down" -> {
+                    val ph = t * 8.0f
+                    val liftL = max(0f, sin(ph)); val liftR = max(0f, -sin(ph))
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, lHipX, hipY,
+                        lHipX + 12f * s, hipY + 20f * s - liftL * 14f * s,
+                        lHipX + 10f * s * liftL, -3f * s - liftL * 16f * s,
+                        s, pants, stroke, shoeFacingRight = true
+                    )
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, rHipX, hipY,
+                        rHipX + 12f * s, hipY + 20f * s - liftR * 14f * s,
+                        rHipX + 10f * s * liftR, -3f * s - liftR * 16f * s,
+                        s, pants, stroke, shoeFacingRight = true
+                    )
+                }
+                "ride" -> {
+                    // Feet accurately follow rotating bicycle pedal crank!
+                    val pAng = t * 10f
+                    val crankX = -2f * s
+                    val crankY = 4f * s
+                    val pLx = crankX + cos(pAng) * 11f * s
+                    val pLy = crankY + sin(pAng) * 11f * s
+                    val pRx = crankX + cos(pAng + PI.toFloat()) * 11f * s
+                    val pRy = crankY + sin(pAng + PI.toFloat()) * 11f * s
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, lHipX, hipY,
+                        (lHipX + pLx) * 0.5f + 12f * s, (hipY + pLy) * 0.5f - 6f * s,
+                        pLx, pLy,
+                        s, pants, stroke, shoeFacingRight = shoeRight
+                    )
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, rHipX, hipY,
+                        (rHipX + pRx) * 0.5f + 12f * s, (hipY + pRy) * 0.5f - 6f * s,
+                        pRx, pRy,
+                        s, pants, stroke, shoeFacingRight = shoeRight
+                    )
+                }
+                "sit", "stand_up" -> {
+                    val bend = if (action == "sit") 1f else {
+                        val rise = ((progress - 0.15f) / 0.65f).coerceIn(0f, 1f)
+                        1f - rise * rise * (3f - 2f * rise)
+                    }
+                    val kOff = 18f * s * bend
+                    val kY = hipY + 24f * s - 16f * s * bend
+                    val aOff = 22f * s * bend
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, lHipX, hipY, lHipX + kOff, kY, lHipX + aOff, -3f * s,
+                        s, pants, stroke, shoeFacingRight = true
+                    )
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, rHipX, hipY, rHipX + kOff, kY, rHipX + aOff, -3f * s,
+                        s, pants, stroke, shoeFacingRight = true
+                    )
+                }
+                "pickup", "putdown" -> {
+                    val crouch = sin(progress.coerceIn(0f, 1f) * PI.toFloat())
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, lHipX, hipY, lHipX + 12f * s * crouch, hipY + 20f * s - 6f * s * crouch, lHipX - 2f * s, -3f * s,
+                        s, pants, stroke, shoeFacingRight = true
+                    )
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, rHipX, hipY, rHipX + 14f * s * crouch, hipY + 20f * s - 6f * s * crouch, rHipX + 4f * s, -3f * s,
+                        s, pants, stroke, shoeFacingRight = true
+                    )
+                }
+                else -> {
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, lHipX, hipY, lHipX, hipY + 25f * s, lHipX, -3f * s,
+                        s, pants, stroke, shoeFacingRight = shoeRight
+                    )
+                    CharacterMotionAndPropRenderer.drawArticulatedLeg(
+                        canvas, rHipX, hipY, rHipX, hipY + 25f * s, rHipX, -3f * s,
+                        s, pants, stroke, shoeFacingRight = shoeRight
+                    )
+                }
+            }
         }
+
+        // Neck connecting torso and head
+        fill.color = skin
+        canvas.drawRect(-6f * s, shoulderY - 12f * s, 6f * s, shoulderY + 4f * s, fill)
 
         // Torso / outfit
         fill.color = shirt
         val torsoBottom = if (character.outfitType == "panjabi" || character.outfitType == "burqa") -22f * s else hipY + 8f * s
         val torsoRect = RectF(-bodyW * 0.56f, shoulderY, bodyW * 0.56f, torsoBottom)
         canvas.drawRoundRect(torsoRect, 14f * s, 14f * s, fill)
+        // Subtle 2.5D shoulder highlight
+        val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(42, 255, 255, 255) }
+        canvas.drawRoundRect(RectF(-bodyW * 0.44f, shoulderY + 4f * s, bodyW * 0.14f, torsoBottom - 8f * s), 10f * s, 10f * s, hiPaint)
         canvas.drawRoundRect(torsoRect, 14f * s, 14f * s, stroke)
-
-        // Arms
-        val armAngle = when (action) {
-            "wave" -> -115f + sin(t * 10f) * 28f
-            "dance" -> -95f + sin(t * 9.5f) * 48f
-            "laugh" -> -35f + sin(t * 14f) * 14f
-            "point" -> -80f
-            "clap" -> -65f + sin(t * 10f) * 20f
-            "walk", "run" -> sin(t * 7f) * 24f
-            "ride" -> -58f // reaching forward toward handlebars
-            "duck" -> -105f
-            "jump" -> -125f
-            "react" -> -95f + sin(t * 8f) * 14f
-            else -> if (isSpeaking) -16f + sin(t * 7f) * 10f else 6f
+        // Collar / neckline accent
+        val collarP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(145, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 2.0f * s
         }
-        drawArm(canvas, -bodyW * 0.54f, shoulderY + 10f * s, if (action == "wave") 8f else if (action == "dance") 95f + sin(t * 9.5f) * 48f else if (isRiding) -52f else -armAngle * 0.4f, s, shirt, skin, stroke)
-        drawArm(canvas, bodyW * 0.54f, shoulderY + 10f * s, armAngle, s, shirt, skin, stroke)
+        canvas.drawArc(RectF(-10f * s, shoulderY - 3f * s, 10f * s, shoulderY + 9f * s), 0f, 180f, false, collarP)
+
+        // Articulated two-segment arms (shoulder -> elbow -> hand) + active handheld props!
+        val lShX = -bodyW * 0.52f
+        val rShX = bodyW * 0.52f
+        val shY = shoulderY + 10f * s
+        var activeHandX = rShX + 12f * s
+        var activeHandY = shY + 26f * s
+        when (action) {
+            "write" -> {
+                // Teacher writes smoothly on chalkboard with rhythmic sweeping strokes
+                val strokeWave = sin(t * 11f) * 14f * s
+                val lineStep = ((progress * 4f).toInt().coerceIn(0, 3)) * 11f * s
+                activeHandX = rShX + 28f * s + strokeWave + (progress * 18f * s % 18f * s)
+                activeHandY = shoulderY - 62f * s + lineStep
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, lShX, shY, lShX - 8f * s, shY + 18f * s, lShX - 4f * s, shY + 34f * s, s, shirt, skin, stroke)
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, rShX, shY, rShX + 18f * s, shY - 6f * s, activeHandX, activeHandY, s, shirt, skin, stroke)
+            }
+            "read" -> {
+                activeHandX = 2f * s
+                activeHandY = shY + 22f * s
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, lShX, shY, lShX - 2f * s, shY + 20f * s, activeHandX - 18f * s, activeHandY, s, shirt, skin, stroke)
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, rShX, shY, rShX + 2f * s, shY + 20f * s, activeHandX + 18f * s, activeHandY, s, shirt, skin, stroke)
+            }
+            "open_door", "close_door" -> {
+                val rawReach = ((progress - 0.05f) / 0.5f).coerceIn(0f, 1f)
+                val reach = if (action == "close_door") 1f - rawReach else rawReach
+                activeHandX = rShX + 18f * s + reach * 28f * s
+                activeHandY = shY + 14f * s - reach * 8f * s
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, lShX, shY, lShX - 8f * s, shY + 18f * s, lShX - 6f * s, shY + 34f * s, s, shirt, skin, stroke)
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, rShX, shY, rShX + 14f * s + reach * 12f * s, shY + 10f * s, activeHandX, activeHandY, s, shirt, skin, stroke)
+            }
+            "pickup", "putdown" -> {
+                val lift = if (action == "pickup") ((progress - 0.35f) / 0.45f).coerceIn(0f, 1f) else 1f - ((progress - 0.25f) / 0.45f).coerceIn(0f, 1f)
+                val targetY = shY + 48f * s - lift * 32f * s
+                activeHandX = rShX + 12f * s
+                activeHandY = targetY
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, lShX, shY, lShX + 10f * s, shY + 24f * s - lift * 8f * s, rShX - 4f * s, targetY, s, shirt, skin, stroke)
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, rShX, shY, rShX + 18f * s, shY + 22f * s - lift * 8f * s, activeHandX, activeHandY, s, shirt, skin, stroke)
+            }
+            "eat" -> {
+                val scoop = (sin(t * 5.2f) * 0.5f + 0.5f)
+                activeHandX = bodyW * 0.34f - scoop * 20f * s
+                activeHandY = shY + 22f * s - scoop * 34f * s
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, lShX, shY, lShX + 4f * s, shY + 20f * s, bodyW * 0.24f, shoulderY + 32f * s, s, shirt, skin, stroke)
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, rShX, shY, rShX + 14f * s, shY + 12f * s, activeHandX, activeHandY, s, shirt, skin, stroke)
+            }
+            "hold_lantern" -> {
+                activeHandX = rShX + 22f * s
+                activeHandY = shY + 6f * s + sin(t * 3.4f) * 3f * s
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, lShX, shY, lShX - 6f * s, shY + 20f * s, lShX - 4f * s, shY + 36f * s, s, shirt, skin, stroke)
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, rShX, shY, rShX + 14f * s, shY + 10f * s, activeHandX, activeHandY, s, shirt, skin, stroke)
+            }
+            "hold_umbrella" -> {
+                activeHandX = rShX + 8f * s
+                activeHandY = shY - 2f * s
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, lShX, shY, lShX - 6f * s, shY + 18f * s, lShX - 4f * s, shY + 34f * s, s, shirt, skin, stroke)
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, rShX, shY, rShX + 14f * s, shY + 8f * s, activeHandX, activeHandY, s, shirt, skin, stroke)
+            }
+            "ride" -> {
+                // Both hands forward gripping bicycle handlebars
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, lShX, shY, lShX + 12f * s, shY + 12f * s, 26f * s, shY + 20f * s, s, shirt, skin, stroke)
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, rShX, shY, rShX + 16f * s, shY + 10f * s, 32f * s, shY + 20f * s, s, shirt, skin, stroke)
+            }
+            "walk", "run", "climb_stairs", "climb_stairs_down" -> {
+                val freq = if (action == "run") 10.5f else if (action in setOf("climb_stairs", "climb_stairs_down")) 8.0f else 6.5f
+                val amp = if (action == "run") 20f * s else 14f * s
+                val sw = sin(t * freq) * amp
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, lShX, shY, lShX - sw * 0.6f - 4f * s, shY + 18f * s, lShX - sw, shY + 34f * s - abs(sw) * 0.25f, s, shirt, skin, stroke)
+                CharacterMotionAndPropRenderer.drawArticulatedArm(canvas, rShX, shY, rShX + sw * 0.6f + 4f * s, shY + 18f * s, rShX + sw, shY + 34f * s - abs(sw) * 0.25f, s, shirt, skin, stroke)
+            }
+            else -> {
+                val armAngle = when (action) {
+                    "wave" -> -115f + sin(t * 10f) * 28f
+                    "dance" -> -95f + sin(t * 9.5f) * 48f
+                    "laugh" -> -35f + sin(t * 14f) * 14f
+                    "point" -> -80f
+                    "clap" -> -65f + sin(t * 10f) * 20f
+                    "duck" -> -105f
+                    "jump" -> -125f
+                    "react" -> -95f + sin(t * 8f) * 14f
+                    else -> if (isSpeaking) -16f + sin(t * 7f) * 12f else 6f
+                }
+                drawArm(canvas, lShX, shY, if (action == "wave") 8f else if (action == "dance") 95f + sin(t * 9.5f) * 48f else -armAngle * 0.4f, s, shirt, skin, stroke)
+                drawArm(canvas, rShX, shY, armAngle, s, shirt, skin, stroke)
+            }
+        }
+        // Attach active interactive hand prop directly to moving hand coordinates!
+        if (action in setOf("read", "eat", "hold_lantern", "hold_umbrella", "write")) {
+            CharacterMotionAndPropRenderer.drawActionHandProp(
+                canvas = canvas,
+                action = action,
+                handX = activeHandX,
+                handY = activeHandY,
+                headY = headY,
+                headR = headR,
+                bodyW = bodyW,
+                shoulderY = shoulderY,
+                s = s,
+                t = t,
+                stroke = stroke
+            )
+        }
 
         // Animal ears if species == animal
         if (character.species == "animal") {
@@ -1467,8 +1869,12 @@ object CartoonCanvasRenderer {
             canvas.drawOval(RectF(headR * 0.35f, headY - headR * 1.65f, headR * 0.9f, headY - headR * 0.7f), fill)
         }
 
-        // Head / Burqa hood
-        val faceShiftX = facingSign * headR * 0.22f
+        // Head / Burqa hood (animated face turn/gaze shift for 'turn' and 'look'!)
+        val faceShiftX = when (action) {
+            "turn" -> sin(progress.coerceIn(0f, 1f) * PI.toFloat() * 2f) * headR * 0.42f
+            "look" -> sin(t * 2.4f) * headR * 0.34f
+            else -> facingSign * headR * 0.22f
+        }
         if (character.outfitType == "burqa") {
             fill.color = shirt
             canvas.drawCircle(0f, headY, headR * 1.16f, fill)
@@ -1499,9 +1905,14 @@ object CartoonCanvasRenderer {
             strokeCap = Paint.Cap.ROUND
         }
         when (expression) {
-            "angry", "serious" -> {
+            "angry" -> {
                 canvas.drawLine(faceShiftX - headR * 0.44f, browY - 3f * s, faceShiftX - headR * 0.10f, browY + 3f * s, browPaint)
                 canvas.drawLine(faceShiftX + headR * 0.10f, browY + 3f * s, faceShiftX + headR * 0.44f, browY - 3f * s, browPaint)
+            }
+            "serious" -> {
+                // Calm, focused slightly lowered brows (distinct from angry V-brows!)
+                canvas.drawLine(faceShiftX - headR * 0.43f, browY + 0.5f * s, faceShiftX - headR * 0.11f, browY + 1.5f * s, browPaint)
+                canvas.drawLine(faceShiftX + headR * 0.11f, browY + 1.5f * s, faceShiftX + headR * 0.43f, browY + 0.5f * s, browPaint)
             }
             "surprise", "scared", "excited" -> {
                 canvas.drawLine(faceShiftX - headR * 0.44f, browY - 5f * s, faceShiftX - headR * 0.10f, browY - 7f * s, browPaint)
@@ -1552,6 +1963,15 @@ object CartoonCanvasRenderer {
             val dropX = faceShiftX + headR * 0.72f
             val dropY = headY - headR * 0.25f + (t * 14f) % (10f * s)
             canvas.drawOval(RectF(dropX - 3f * s, dropY - 5f * s, dropX + 3f * s, dropY + 5f * s), fill)
+        }
+        // Tears cue for crying / emotional
+        if (expression == "crying" || expression == "emotional") {
+            fill.color = Color.parseColor("#5EC8FF")
+            val tearOff = (t * 22f) % (12f * s)
+            canvas.drawOval(RectF(faceShiftX - headR * 0.34f, eyeY + 4f * s + tearOff, faceShiftX - headR * 0.22f, eyeY + 11f * s + tearOff), fill)
+            if (expression == "crying") {
+                canvas.drawOval(RectF(faceShiftX + headR * 0.22f, eyeY + 6f * s + tearOff * 0.8f, faceShiftX + headR * 0.34f, eyeY + 13f * s + tearOff * 0.8f), fill)
+            }
         }
         // Subtle blush for happy / excited / funny
         if (expression == "happy" || expression == "excited" || expression == "funny") {
@@ -1613,10 +2033,10 @@ object CartoonCanvasRenderer {
                 strokeCap = Paint.Cap.ROUND
             }
             when (expression) {
-                "happy", "excited", "funny" -> canvas.drawArc(RectF(faceShiftX - 9f * s, mouthY - 6f * s, faceShiftX + 9f * s, mouthY + 6f * s), 10f, 160f, false, mp)
-                "sad", "angry", "emotional" -> canvas.drawArc(RectF(faceShiftX - 9f * s, mouthY - 1f * s, faceShiftX + 9f * s, mouthY + 9f * s), 190f, 160f, false, mp)
-                "surprise", "scared" -> canvas.drawCircle(faceShiftX, mouthY, 4.6f * s, mp)
-                "confused" -> canvas.drawLine(faceShiftX - 7f * s, mouthY + 2f * s, faceShiftX + 7f * s, mouthY - 2f * s, mp)
+                "happy", "excited", "funny", "laughing" -> canvas.drawArc(RectF(faceShiftX - 9f * s, mouthY - 6f * s, faceShiftX + 9f * s, mouthY + 6f * s), 10f, 160f, false, mp)
+                "sad", "angry", "emotional", "crying" -> canvas.drawArc(RectF(faceShiftX - 9f * s, mouthY - 1f * s, faceShiftX + 9f * s, mouthY + 9f * s), 190f, 160f, false, mp)
+                "surprise", "scared", "fear", "shouting" -> canvas.drawCircle(faceShiftX, mouthY, 4.6f * s, mp)
+                "confused", "nervous" -> canvas.drawLine(faceShiftX - 7f * s, mouthY + 2f * s, faceShiftX + 7f * s, mouthY - 2f * s, mp)
                 else -> canvas.drawLine(faceShiftX - 7f * s, mouthY, faceShiftX + 7f * s, mouthY, mp)
             }
         }
@@ -1657,16 +2077,34 @@ object CartoonCanvasRenderer {
                     strokeWidth = 2f * s
                 }
                 canvas.drawLine(shaftX - canopyHalfW * 0.17f, canopyTopY + 4f * s, shaftX - canopyHalfW * 0.17f, canopyBaseY, ribPaint)
+            } else if (character.handItem == "stick") {
+                // Grounded vector wooden walking cane (never a floating detached emoji!)
+                val caneX = bodyW * 0.72f
+                val caneTopY = shoulderY + 34f * s
+                val caneP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#6D4C41")
+                    style = Paint.Style.STROKE
+                    strokeWidth = 4.2f * s
+                    strokeCap = Paint.Cap.ROUND
+                }
+                canvas.drawLine(caneX, caneTopY, caneX + 2f * s, -2f * s, caneP)
+                canvas.drawArc(RectF(caneX - 10f * s, caneTopY - 8f * s, caneX, caneTopY + 6f * s), 180f, 180f, false, caneP)
+            } else if (character.handItem == "book") {
+                val bx = bodyW * 0.62f
+                val by = shoulderY + 26f * s
+                val bFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2471A3") }
+                canvas.drawRoundRect(RectF(bx - 8f * s, by - 10f * s, bx + 10f * s, by + 12f * s), 3f * s, 3f * s, bFill)
+                bFill.color = Color.parseColor("#FDFEFE")
+                canvas.drawRect(bx - 5f * s, by - 8f * s, bx + 7f * s, by + 10f * s, bFill)
+                canvas.drawRoundRect(RectF(bx - 8f * s, by - 10f * s, bx + 10f * s, by + 12f * s), 3f * s, 3f * s, stroke)
             } else {
                 val itemEmoji = when (character.handItem) {
                     "phone" -> "📱"
                     "bag" -> "👜"
-                    "stick" -> "🦯"
-                    "book" -> "📘"
                     else -> ""
                 }
                 if (itemEmoji.isNotEmpty()) {
-                    fill.textSize = 22f * s
+                    fill.textSize = 20f * s
                     fill.textAlign = Paint.Align.CENTER
                     canvas.drawText(itemEmoji, bodyW * 0.72f, shoulderY + 34f * s, fill)
                 }
@@ -1839,6 +2277,21 @@ object CartoonCanvasRenderer {
         }
     }
 
+    private fun drawSnow(canvas: Canvas, w: Float, h: Float, t: Float) {
+        val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(215, 245, 250, 255)
+        }
+        // Subtle frosted ground sheen
+        canvas.drawRect(0f, h * 0.72f, w, h, Paint().apply { color = Color.argb(65, 235, 245, 255) })
+        for (i in 0..44) {
+            val sway = sin(t * 1.9f + i * 0.7f) * 18f
+            val sx = ((i * 89f + sway + t * 24f) % (w + 40f) + (w + 40f)) % (w + 40f) - 20f
+            val sy = ((i * 67f + t * (55f + (i % 4) * 16f)) % (h + 30f)) - 15f
+            val r = if (i % 5 == 0) 4.2f else if (i % 2 == 0) 2.8f else 2.0f
+            canvas.drawCircle(sx, sy, r, sp)
+        }
+    }
+
     private fun drawStickers(canvas: Canvas, w: Float, h: Float, scene: CartoonScene, unitScale: Float) {
         if (scene.stickers.isEmpty()) return
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -1879,20 +2332,24 @@ object CartoonCanvasRenderer {
         scene: CartoonScene,
         typeface: Typeface?
     ) {
-        val displayed = if (project.settings.captionWordByWord) {
-            val words = fullText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-            val count = max(1, (words.size * localProgress.coerceIn(0.08f, 1f)).toInt().coerceAtMost(words.size))
-            words.take(count).joinToString(" ")
-        } else {
-            fullText
-        }
+        val words = fullText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        // Show the full readable clause/sentence (never just 1 lone word!) and highlight active spoken word
+        val activeWordIdx = if (words.isNotEmpty()) {
+            (words.size * localProgress.coerceIn(0f, 0.999f)).toInt().coerceIn(0, words.lastIndex)
+        } else -1
+        val windowSize = 10
+        val winStart = if (words.size <= windowSize) 0 else (activeWordIdx / windowSize) * windowSize
+        val winEnd = min(words.size, winStart + windowSize)
+        val visibleWords = if (words.isNotEmpty()) words.subList(winStart, winEnd) else emptyList()
+        val displayed = if (visibleWords.isNotEmpty()) visibleWords.joinToString(" ") else fullText
 
+        val isLandscape = w > h
         val scale = min(w, h) / 420f
-        val fontSize = (project.settings.captionSize * scale * 0.85f).coerceIn(18f, 52f)
+        val fontSize = (project.settings.captionSize * scale * (if (isLandscape) 0.72f else 0.85f)).coerceIn(min(15f, h * 0.14f).coerceAtLeast(6f), 52f)
         val capHex = scene.captionColorHex.ifBlank { project.settings.captionColorHex }
-        val textColor = parseColor(capHex, Color.parseColor("#FFD93D"))
+        val highlightColor = parseColor(capHex, Color.parseColor("#FFD93D"))
         val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = textColor
+            color = Color.WHITE
             textSize = fontSize
             this.typeface = Typeface.create(typeface ?: Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(4f, 0f, 2f, Color.BLACK)
@@ -1902,20 +2359,30 @@ object CartoonCanvasRenderer {
         val prefix = if (!speakerName.isNullOrBlank()) "$speakerName: " else ""
         val label = "$prefix$displayed"
         val styled = android.text.SpannableString(label)
-        if (project.settings.captionWordByWord && displayed.isNotBlank()) {
-            val lastSpace = displayed.lastIndexOf(' ')
-            val activeStart = prefix.length + (if (lastSpace >= 0) lastSpace + 1 else 0)
-            if (activeStart in 0 until label.length) {
+        if (prefix.isNotEmpty()) {
+            styled.setSpan(
+                android.text.style.ForegroundColorSpan(Color.parseColor("#7CE8FF")),
+                0,
+                prefix.length,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        if (project.settings.captionWordByWord && visibleWords.isNotEmpty() && activeWordIdx in winStart until winEnd) {
+            val relIdx = activeWordIdx - winStart
+            var activeStart = prefix.length
+            for (i in 0 until relIdx) activeStart += visibleWords[i].length + 1
+            val activeEnd = (activeStart + visibleWords[relIdx].length).coerceAtMost(label.length)
+            if (activeStart in 0 until activeEnd) {
                 styled.setSpan(
-                    android.text.style.ForegroundColorSpan(Color.WHITE),
+                    android.text.style.ForegroundColorSpan(highlightColor),
                     activeStart,
-                    label.length,
+                    activeEnd,
                     android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
                 styled.setSpan(
                     android.text.style.RelativeSizeSpan(1.08f),
                     activeStart,
-                    label.length,
+                    activeEnd,
                     android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
             }
@@ -1930,17 +2397,23 @@ object CartoonCanvasRenderer {
         for (i in 0 until layout.lineCount) {
             maxLineW = max(maxLineW, layout.getLineWidth(i))
         }
-        val padH = 20f * scale
-        val padV = 10f * scale
+        val padH = 18f * scale
+        val padV = (if (isLandscape) 7f else 10f) * scale
         val boxW = min(maxBoxW + padH * 2f, maxLineW + padH * 2f)
         val boxH = layout.height + padV * 2f
 
         val baseYFrac = if (scene.captionOffsetY > 0f) {
-            (scene.captionOffsetY / 640f).coerceIn(0.15f, 0.92f)
+            (scene.captionOffsetY / 640f).coerceIn(0.15f, 0.94f)
         } else {
-            (project.settings.captionY / 640f).coerceIn(0.45f, 0.92f)
+            (project.settings.captionY / 640f).coerceIn(0.45f, 0.94f)
         }
-        val topY = (h * baseYFrac - boxH / 2f).coerceIn(14f, h - boxH - 10f)
+        val topY = if (isLandscape && scene.captionOffsetY <= 0f) {
+            (h - boxH - 8f * scale).coerceAtLeast(0f)
+        } else {
+            val maxTop = (h - boxH - 10f).coerceAtLeast(0f)
+            val minTop = 14f.coerceAtMost(maxTop)
+            (h * baseYFrac - boxH / 2f).coerceIn(minTop, maxTop)
+        }
         val leftX = (w - boxW) / 2f
 
         if (project.settings.captionBox) {

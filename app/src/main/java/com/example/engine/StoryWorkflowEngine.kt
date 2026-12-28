@@ -77,7 +77,7 @@ object NaturalStoryPromptParser {
 
     fun parse(rawInput: String, baseConfig: AiModeConfig = AiModeConfig()): ParsedStoryBrief {
         val clean = rawInput.trim().take(2500)
-        val lower = normalizeDigits(clean.lowercase(Locale.ROOT))
+        val lower = normalizeDigits(VoiceCommandParser.canonicalizeBangla(clean).lowercase(Locale.ROOT))
         val hints = mutableListOf<String>()
 
         // 1. Duration extraction (seconds or minutes)
@@ -146,20 +146,23 @@ object NaturalStoryPromptParser {
             }
         }
 
-        // 3. Story type extraction
+        // 3. Story type extraction (check explicit genre words before occasion words like birthday)
         var storyType = baseConfig.storyType
         when {
-            lower.contains("জন্মদিন") || lower.contains("birthday") || lower.contains("বাচ্চা") || lower.contains("শিশু") || lower.contains("kids") -> {
-                storyType = "kids"; hints += "ধরন: ছোটদের গল্প"
-            }
-            lower.contains("মজার") || lower.contains("কমেডি") || lower.contains("funny") || lower.contains("comedy") -> {
+            lower.contains("মজার") || lower.contains("কমেডি") || lower.contains("mojar") || lower.contains("hasir") || lower.contains("funny") || lower.contains("comedy") -> {
                 storyType = "funny"; hints += "ধরন: মজার"
+            }
+            lower.contains("হরর") || lower.contains("ভৌতিক") || lower.contains("ভয়ঙ্কর") || lower.contains("horror") || lower.contains("ghost") || lower.contains("ভূত") -> {
+                storyType = "mystery"; hints += "ধরন: হরর / রহস্য"
+            }
+            lower.contains("রহস্য") || lower.contains("mystery") || lower.contains("থ্রিলার") || lower.contains("thriller") -> {
+                storyType = "mystery"; hints += "ধরন: রহস্য"
+            }
+            lower.contains("অ্যাকশন") || lower.contains("action") || lower.contains("লড়াই") || lower.contains("সিনেম্যাটিক") -> {
+                storyType = "action"; hints += "ধরন: অ্যাকশন"
             }
             lower.contains("অ্যাডভেঞ্চার") || lower.contains("adventure") -> {
                 storyType = "adventure"; hints += "ধরন: অ্যাডভেঞ্চার"
-            }
-            lower.contains("রহস্য") || lower.contains("mystery") || lower.contains("ভৌতিক") -> {
-                storyType = "mystery"; hints += "ধরন: রহস্য"
             }
             lower.contains("রূপকথা") || lower.contains("জাদু") || lower.contains("fantasy") || lower.contains("magic") -> {
                 storyType = "fantasy"; hints += "ধরন: ফ্যান্টাসি"
@@ -167,12 +170,21 @@ object NaturalStoryPromptParser {
             lower.contains("আবেগ") || lower.contains("কান্না") || lower.contains("emotional") || lower.contains("sad") -> {
                 storyType = "emotional"; hints += "ধরন: আবেগঘন"
             }
-            lower.contains("শিক্ষা") || lower.contains("educational") || lower.contains("school") ||
-                lower.contains("স্কুল") || lower.contains("ক্লাসরুম") || lower.contains("classroom") ||
-                lower.contains("বিজ্ঞান") || lower.contains("science") || lower.contains("গবেষণাগার") ||
+            lower.contains("পারিবারিক") || lower.contains("পরিবার") || lower.contains("family") -> {
+                storyType = "moral"; hints += "ধরন: পারিবারিক"
+            }
+            lower.contains("জন্মদিন") || lower.contains("birthday") || lower.contains("বাচ্চা") || lower.contains("শিশু") || Regex("\\bkids?\\b").containsMatchIn(lower) -> {
+                storyType = "kids"; hints += "ধরন: ছোটদের গল্প"
+            }
+            lower.contains("শিক্ষা") || lower.contains("educational") || Regex("\\bschool\\b").containsMatchIn(lower) ||
+                lower.contains("স্কুল") || lower.contains("ক্লাসরুম") || Regex("\\bclassroom\\b").containsMatchIn(lower) ||
+                lower.contains("বিজ্ঞান") || Regex("\\bscience\\b").containsMatchIn(lower) || lower.contains("গবেষণাগার") ||
                 lower.contains("ব্যাখ্যা") || lower.contains("explainer") ||
                 lower.contains("প্রযুক্তি") || lower.contains("technical") || lower.contains("technology") -> {
                 storyType = "educational"; hints += "ধরন: শিক্ষামূলক"
+            }
+            lower.contains("নাটক") || lower.contains("drama") || lower.contains("natok") -> {
+                storyType = "emotional"; hints += "ধরন: নাটক"
             }
             lower.contains("নীতিকথা") || lower.contains("moral") -> {
                 storyType = "moral"; hints += "ধরন: নীতিকথা"
@@ -188,7 +200,9 @@ object NaturalStoryPromptParser {
             lower.contains("অবাক") || lower.contains("twist") || lower.contains("surprise") -> {
                 ending = "surprise"; hints += "সমাপ্তি: অবাক করা"
             }
-            lower.contains("শিক্ষামূলক শেষ") || lower.contains("moral end") -> {
+            lower.contains("শিক্ষামূলক শেষ") || lower.contains("moral end") ||
+                ((lower.contains("শেষে") || lower.contains("শেষ") || lower.contains("sheshe") || lower.contains("ending")) &&
+                    (lower.contains("শিক্ষা") || lower.contains("shikkha") || lower.contains("নীতিকথা") || lower.contains("moral"))) -> {
                 ending = "moral"; hints += "সমাপ্তি: শিক্ষামূলক"
             }
             lower.contains("মজার শেষ") || lower.contains("funny end") -> {
@@ -223,10 +237,62 @@ object NaturalStoryPromptParser {
             hints += "চরিত্র: $cc জন"
         }
 
+        // 5b. Explicit character archetype roster extraction (e.g. "একটা বৃদ্ধ, একটা শিশু, একজন নারী এবং দুইজন পুরুষ")
+        val castSpecs = mutableListOf<String>()
+        val castCountWords = mapOf(
+            "একটা" to 1, "একটি" to 1, "একজন" to 1, "এক" to 1, "1" to 1, "one" to 1, "a" to 1, "an" to 1,
+            "দুইটা" to 2, "দুইটি" to 2, "দুইজন" to 2, "দুটি" to 2, "দুজন" to 2, "দুই" to 2, "2" to 2, "two" to 2,
+            "তিনটা" to 3, "তিনটি" to 3, "তিনজন" to 3, "তিন" to 3, "3" to 3, "three" to 3,
+            "চারটা" to 4, "চারটি" to 4, "চারজন" to 4, "চার" to 4, "4" to 4, "four" to 4
+        )
+        val archetypePatterns = listOf(
+            "elder" to ("বৃদ্ধ(?:া)?|দাদু|দাদি|নানা|নানি|বয়স্ক|elder|old\\s*man|old\\s*woman|grandfather|grandmother" to "বৃদ্ধ"),
+            "child" to ("শিশু|বাচ্চা|ছোট ছেলে|ছোট মেয়ে|খোকা|খুকু|ছেলে|মেয়ে|সন্তান|child|kid|son|daughter|boy|girl" to "শিশু"),
+            "teen" to ("কিশোর(?:ী)?|তরুণ(?:ী)?|teen(?:ager)?" to "কিশোর"),
+            "teacher" to ("শিক্ষক|শিক্ষিকা|মাস্টার|teacher" to "শিক্ষক"),
+            "villain" to ("দুষ্ট(?:ু)?|ভিলেন|খারাপ লোক|villain|naughty" to "দুষ্ট চরিত্র"),
+            "innocent" to ("নিরীহ|সরল|innocent" to "নিরীহ চরিত্র"),
+            "female" to ("নারী|মহিলা|মা|বোন|woman|female|mother|lady" to "নারী"),
+            "male" to ("পুরুষ|লোক|বাবা|ভাই|man\\b|male|father" to "পুরুষ")
+        )
+        val matchedArchetypeLabels = mutableListOf<String>()
+        val castCountPrefix = castCountWords.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
+        archetypePatterns.forEach { (id, pair) ->
+            val (pattern, labelBn) = pair
+            val rx = Regex("(?:(?:^|[\\s,।.!?;:\\-])($castCountPrefix)\\s+)?(?:$pattern)(?=[\\s,।.!?;:\\-]|$)")
+            val matches = rx.findAll(lower).toList()
+            if (matches.isNotEmpty()) {
+                val alreadyHasSpecific = (id == "male" && "child" in castSpecs && lower.contains("ছোট ছেলে") && !Regex("পুরুষ|man\\b|father|বাবা|ভাই").containsMatchIn(lower)) ||
+                    (id == "female" && "child" in castSpecs && lower.contains("ছোট মেয়ে") && !Regex("নারী|মহিলা|woman|female|mother|lady|মা\\b|বোন").containsMatchIn(lower))
+                if (!alreadyHasSpecific) {
+                    var totalForId = 0
+                    for (m in matches) {
+                        val rawQty = m.groupValues[1].trim()
+                        val qty = (castCountWords[rawQty] ?: 1).coerceIn(1, 4)
+                        val room = (8 - castSpecs.size).coerceAtLeast(0)
+                        val takeQty = minOf(qty, room)
+                        if (takeQty > 0) {
+                            repeat(takeQty) { castSpecs += id }
+                            totalForId += takeQty
+                        }
+                    }
+                    if (totalForId > 0) {
+                        matchedArchetypeLabels += if (totalForId > 1) "$totalForId $labelBn" else labelBn
+                    }
+                }
+            }
+        }
+        val finalCastSpecs = if (castSpecs.size >= 2) castSpecs else baseConfig.requestedCastSpecs
+        if (castSpecs.size >= 2 && (cc == null || cc < castSpecs.size)) {
+            charCount = castSpecs.size.coerceIn(2, 8)
+            hints += "চরিত্র বিন্যাস: ${matchedArchetypeLabels.joinToString(", ")}"
+        }
+
         // 6. Language auto-detection (handles explicit 'Bengali'/'Bangla'/'English'/'Banglish' in Latin scripts too!)
         val hasBangla = clean.any { it in '\u0980'..'\u09FF' }
         val lang = when {
-            lower.contains("english") || lower.contains("ইংরেজি") -> "English"
+            lower.contains("english") || lower.contains("ইংরেজি") || lower.contains("ইংলিশ") -> "English"
+            lower.contains("hindi") || lower.contains("হিন্দি") -> "Hindi"
             lower.contains("banglish") || lower.contains("বাংলিশ") -> "Banglish"
             lower.contains("bengali") || lower.contains("bangla") || hasBangla -> "Bangla"
             VoiceCommandParser.detectLanguage(clean) == "Banglish" -> "Banglish"
@@ -237,8 +303,8 @@ object NaturalStoryPromptParser {
         var world = baseConfig.worldPreference
         val locationHints = listOf(
             "classroom" to listOf("ক্লাসরুম", "শ্রেণিকক্ষ", "বোর্ড", "classroom", "lecture"),
-            "village" to listOf("গ্রাম", "village"),
             "school" to listOf("স্কুল", "বিদ্যালয়", "school"),
+            "village" to listOf("গ্রাম", "village"),
             "sundarban" to listOf("জঙ্গল", "বন", "সুন্দরবন", "forest", "jungle"),
             "river" to listOf("নদী", "নৌকা", "river"),
             "city" to listOf("শহর", "city"),
@@ -267,10 +333,11 @@ object NaturalStoryPromptParser {
 
         // 8. Episode continuation detection (Bangla / Banglish / English)
         val epContinuationMarkers = listOf(
-            "পরের পর্ব", "পরের গল্প", "গত episode", "আগের episode", "গত পর্ব", "আগের পর্ব",
-            "পর্ব ২", "পর্ব 2", "পর্ব ৩", "পর্ব 3", "পর্ব ৪", "পর্ব 4", "নতুন পর্ব",
-            "পরবর্তী পর্ব", "পরের এপিসোড", "গত এপিসোড", "continue series", "next episode",
-            "episode 2", "episode 3", "sequel", "porer porbo", "porer golpo", "porer episode"
+            "পরের পর্ব", "পরের গল্প", "গত episode", "আগের episode", "আগের গল্পের", "আগের গল্প",
+            "গত পর্ব", "আগের পর্ব", "পর্ব ২", "পর্ব 2", "পর্ব ৩", "পর্ব 3", "পর্ব ৪", "পর্ব 4",
+            "নতুন পর্ব", "পরবর্তী পর্ব", "পরের এপিসোড", "গত এপিসোড", "আগের এপিসোড",
+            "continue series", "next episode", "continuation", "ধারাবাহিক",
+            "episode 2", "episode 3", "episode 4", "sequel", "porer porbo", "porer golpo", "porer episode"
         )
         val isContinuation = epContinuationMarkers.any { lower.contains(it) }
         val explicitEpMatch = Regex("(?:পর্ব|episode|ep|porbo)\\s*(\\d+)").find(lower)
@@ -369,7 +436,8 @@ object NaturalStoryPromptParser {
             episodeNumber = epNumber,
             narrativeStructure = narrativeStructure,
             storytellerMode = storytellerMode,
-            productionFormat = productionFormat
+            productionFormat = productionFormat,
+            requestedCastSpecs = finalCastSpecs
         )
         return ParsedStoryBrief(
             config = config,

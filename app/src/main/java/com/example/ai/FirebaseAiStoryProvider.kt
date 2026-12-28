@@ -1,7 +1,9 @@
 package com.example.ai
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.FirebaseBootstrap
 import com.example.data.ProjectCodec
 import com.example.domain.AiModeConfig
 import com.example.domain.BoardComparison
@@ -51,7 +53,20 @@ private val TRANSIENT_PHRASES = listOf(
     "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
 )
 
-class FirebaseAiStoryProvider : StoryAiProvider {
+class FirebaseAiStoryProvider(
+    private val appContext: Context? = null
+) : StoryAiProvider {
+
+    private fun ensureFirebaseReady(): Result<Unit> {
+        val ctx = appContext ?: return Result.success(Unit)
+        val status = FirebaseBootstrap.ensureFirebaseApp(ctx)
+        return if (status.isInitialized) {
+            Result.success(Unit)
+        } else {
+            Log.e(TAG, "FirebaseApp initialization check failed before AI call: ${status.reason}")
+            Result.failure(IllegalStateException(USER_FRIENDLY_FIREBASE_INIT_ERROR))
+        }
+    }
 
     private val locationIds = Catalogs.locations.map { it.id }
     private val moodIds = Catalogs.moods.map { it.id }
@@ -69,7 +84,7 @@ class FirebaseAiStoryProvider : StoryAiProvider {
         properties = mapOf(
             "name" to Schema.string("Character name in the story language"),
             "age" to Schema.integer("Character age"),
-            "gender" to Schema.enumeration(listOf("male", "female", "child", "other")),
+            "gender" to Schema.enumeration(listOf("male", "female", "other")),
             "species" to Schema.enumeration(listOf("human", "cartoon", "animal", "fantasy", "robot", "creature", "monster", "humanoid")),
             "personality" to Schema.string("Short personality description"),
             "bodyType" to Schema.double("0.75 to 1.35"),
@@ -345,6 +360,7 @@ class FirebaseAiStoryProvider : StoryAiProvider {
         if (keyframes.isEmpty()) {
             return Result.failure(IllegalArgumentException("ভিডিও থেকে কোনো ফ্রেম এক্সট্রাক্ট করা যায়নি।"))
         }
+        ensureFirebaseReady().onFailure { return Result.failure(it) }
         return try {
             val input = content {
                 keyframes.take(6).forEach { bmp -> image(bmp) }
@@ -414,8 +430,10 @@ class FirebaseAiStoryProvider : StoryAiProvider {
         styleImage: Bitmap?,
         seriesContext: SeriesInfo? = null,
         diversityBlueprint: CreativeBlueprint? = null,
+        previousEpisode: CartoonProject? = null,
         onStage: (stageIndex: Int, labelBn: String, partialText: String, modelName: String) -> Unit
     ): Result<CartoonProject> {
+        ensureFirebaseReady().onFailure { return Result.failure(it) }
         return try {
             val targetScenes = when {
                 config.storyLengthMinutes <= 0.75f -> 4
@@ -452,9 +470,18 @@ class FirebaseAiStoryProvider : StoryAiProvider {
             }.trim()
 
             val principlesSection = ReferenceProductionPrinciples.coreDirectingPrinciples.joinToString("\n") { "- $it" }
-            val continuitySection = seriesContext?.let {
-                "SERIES CONTINUITY (MUST preserve locked character identities & advance unresolved threads):\n${SeriesContinuityBuilder.formatContinuityBrief(it)}"
-            }.orEmpty()
+            val castArchetypeSection = if (config.requestedCastSpecs.isNotEmpty()) {
+                val counts = config.requestedCastSpecs.groupingBy { it }.eachCount()
+                    .entries.joinToString(", ") { (role, cnt) -> "${cnt}x $role" }
+                "MANDATORY CAST ARCHETYPES (strictly fulfill every requested role with distinct age/gender/personality/voice): $counts"
+            } else ""
+            val continuitySection = when {
+                previousEpisode != null ->
+                    "SERIES CONTINUITY (MUST continue directly from previous ending, keep exact recurring character names/appearance/voices/relationships):\n${SeriesContinuityBuilder.formatContinuityBrief(previousEpisode)}"
+                seriesContext != null ->
+                    "SERIES CONTINUITY (MUST preserve locked character identities & advance unresolved threads):\n${SeriesContinuityBuilder.formatContinuityBrief(seriesContext)}"
+                else -> ""
+            }
             val diversitySection = diversityBlueprint?.let {
                 """
                 CREATIVE DIVERSITY DIRECTIVE (avoid repeating previous projects):
@@ -479,9 +506,10 @@ class FirebaseAiStoryProvider : StoryAiProvider {
                 Storyteller Mode: ${config.storytellerMode}
                 Character Type: ${config.characterType}
                 $charInstruction
+                $castArchetypeSection
                 $mainNameHint
                 Target Length: ${config.storyLengthMinutes} minutes (~$targetScenes scenes, total duration roughly ${(config.storyLengthMinutes * 60).toInt()} seconds).
-                Preferred Ending: ${config.storyEnding}
+                Preferred Ending: ${config.storyEnding} (${if (config.storyEnding == "ai_decide") "Choose the most fitting natural ending for the chosen Story Type and Production Format." else "STRICTLY deliver this requested ending type."})
                 Preferred World/Background: ${config.worldPreference}
                 Voice Style Preference: ${config.voiceStyle}
                 Visual Style: ${config.visualStyle}
@@ -494,6 +522,8 @@ class FirebaseAiStoryProvider : StoryAiProvider {
 
                 CRITICAL CONSISTENCY & CINEMATOGRAPHY RULES:
                 - Define every character once in `characters` with exact hex colors (#RRGGBB) for hair, skin, shirt, pants, outfitType, hairStyle, and accessories.
+                - VOICE DISTINCTNESS (CRITICAL): Give EVERY character a clearly distinct `age`, `gender`, `bodyType`, `personality`, `speakingStyle`, and `voiceType` so no two characters sound alike (differentiate child boy/girl, teen, young man/woman, middle-aged, elder man/woman). Never use "unspecified" gender.
+                - Use rich varied `dialogues[].emotion` values across scenes from: neutral, happy, sad, angry, fear, scared, surprise, excited, nervous, serious, emotional, whisper, shouting, crying, laughing.
                 - In every scene's `castNames` and `dialogues[].speakerName`, use the EXACT `name` string from `characters`.
                 - Vary `cameraAngle`, `cameraMovement`, `lighting`, `primaryAction`, `locationId`, `moodId`, and `sceneRole` (hook, setup, escalation, twist, flashback, explainer, mystery_clue, payoff, cliffhanger, outro) so no 3 consecutive scenes repeat the same setup.
                 - Use `visualCallouts` (animated arrows/labels/pulses), `board` (comparison diagram with analogy), `signboardText`, `pipZoomLabel`, or `silent_visual` ONLY when they make the scene clearer or more exciting.
@@ -572,13 +602,17 @@ class FirebaseAiStoryProvider : StoryAiProvider {
                 rawScript = buildScriptFromScenes(scenes, chars),
                 sourceMode = "ai"
             )
-            val directedProject = applyReferenceProfilePostProcess(
+            val refDirected = applyReferenceProfilePostProcess(
                 project = project,
                 config = config,
                 referenceProfile = referenceProfile
             )
-            val normalizedProject = ProjectCodec.normalize(directedProject)
-            Result.success(com.example.engine.StoryPlanBuilder.lockProject(normalizedProject))
+            val normalizedProject = ProjectCodec.normalize(refDirected)
+            val directed = com.example.engine.AiStoryDirector.directAndRepair(
+                project = normalizedProject,
+                previousEpisode = previousEpisode
+            )
+            Result.success(directed.project)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -592,6 +626,7 @@ class FirebaseAiStoryProvider : StoryAiProvider {
         sceneIndex: Int,
         instruction: String
     ): Result<CartoonScene> {
+        ensureFirebaseReady().onFailure { return Result.failure(it) }
         return try {
             val target = project.scenes.getOrNull(sceneIndex)
                 ?: return Result.failure(IllegalArgumentException("নির্বাচিত দৃশ্যটি পাওয়া যায়নি।"))
@@ -634,7 +669,9 @@ class FirebaseAiStoryProvider : StoryAiProvider {
         project: CartoonProject,
         scene: CartoonScene,
         hint: String
-    ): Result<String> = try {
+    ): Result<String> {
+        ensureFirebaseReady().onFailure { return Result.failure(it) }
+        return try {
         val castNames = scene.castIds.mapNotNull { id -> project.characters.firstOrNull { it.id == id }?.name }
         val prompt = """
             Write 1 to 2 short natural spoken Bangla cartoon dialogue lines for this scene.
@@ -652,11 +689,14 @@ class FirebaseAiStoryProvider : StoryAiProvider {
         Log.e(TAG, "Dialogue suggestion failed", e)
         Result.failure(e)
     }
+    }
 
     override suspend fun suggestCharacter(
         project: CartoonProject,
         hint: String
-    ): Result<CharacterProfile> = try {
+    ): Result<CharacterProfile> {
+        ensureFirebaseReady().onFailure { return Result.failure(it) }
+        return try {
         val existingNames = project.characters.joinToString(", ") { it.name }
         val prompt = """
             Create 1 unique cartoon character profile in strict JSON matching the schema.
@@ -674,8 +714,11 @@ class FirebaseAiStoryProvider : StoryAiProvider {
         Log.e(TAG, "Character suggestion failed", e)
         Result.failure(e)
     }
+    }
 
-    override suspend fun suggestBackgroundId(storyContext: String): Result<String> = try {
+    override suspend fun suggestBackgroundId(storyContext: String): Result<String> {
+        ensureFirebaseReady().onFailure { return Result.failure(it) }
+        return try {
         val options = Catalogs.locations.joinToString(", ") { "${it.id} (${it.labelBn})" }
         val prompt = """
             Choose the single best background id from this list for the scene below.
@@ -698,8 +741,11 @@ class FirebaseAiStoryProvider : StoryAiProvider {
         Log.e(TAG, "Background suggestion failed", e)
         Result.failure(e)
     }
+    }
 
-    override suspend fun generateYoutubeMetadata(project: CartoonProject): Result<String> = try {
+    override suspend fun generateYoutubeMetadata(project: CartoonProject): Result<String> {
+        ensureFirebaseReady().onFailure { return Result.failure(it) }
+        return try {
         val scriptSnippet = ProjectCodec.buildStoryText(project).take(2000)
         val prompt = """
             এই বাংলা কার্টুন গল্পটির জন্য ইউটিউব ও ফেসবুকের উপযোগী:
@@ -725,37 +771,28 @@ class FirebaseAiStoryProvider : StoryAiProvider {
         Log.e(TAG, "Metadata generation failed", e)
         Result.failure(e)
     }
+    }
 
     private fun parseCharacters(arr: JSONArray?): List<CharacterProfile> {
         if (arr == null || arr.length() == 0) return listOf(Catalogs.readyCharacters[0].copy(id = newId("ch")))
-        return (0 until arr.length()).mapNotNull { i ->
+        val parsed = (0 until arr.length()).mapNotNull { i ->
             arr.optJSONObject(i)?.let { parseSingleCharacter(it) }
         }.ifEmpty { listOf(Catalogs.readyCharacters[0].copy(id = newId("ch"))) }
+        val usedVoiceIds = mutableSetOf<String>()
+        return parsed.map { ch ->
+            val uniqueVid = com.example.engine.VoiceProfileResolver.resolveUniqueVoiceId(ch, usedVoiceIds)
+            usedVoiceIds += uniqueVid
+            if (uniqueVid == ch.voiceId) ch else ch.copy(voiceId = uniqueVid)
+        }
     }
 
     private fun parseSingleCharacter(o: JSONObject): CharacterProfile {
-        val voiceType = o.optString("voiceType", "male")
-        val pitch = when (voiceType) {
-            "child" -> 1.3f
-            "female" -> 1.12f
-            "elder" -> 0.82f
-            "funny" -> 1.22f
-            "dramatic" -> 0.88f
-            "male" -> 0.96f
-            else -> 1.0f
-        }
-        val voiceSpeed = when (voiceType) {
-            "child" -> 1.04f
-            "elder" -> 0.90f
-            "funny" -> 1.08f
-            "dramatic" -> 0.92f
-            else -> 1.0f
-        }
+        val rawVoiceType = o.optString("voiceType", "").trim().lowercase()
         val accArr = o.optJSONArray("accessories")
         val accessories = if (accArr != null) {
             (0 until accArr.length()).mapNotNull { accArr.optString(it).takeIf(String::isNotBlank) }
         } else emptyList()
-        return CharacterProfile(
+        val draft = CharacterProfile(
             id = newId("ch"),
             name = o.optString("name", "চরিত্র").take(40),
             age = o.optInt("age", 25).coerceIn(1, 110),
@@ -772,11 +809,23 @@ class FirebaseAiStoryProvider : StoryAiProvider {
             pantsColorHex = o.optString("pantsColorHex", "#3B4A6B"),
             accessories = accessories,
             handItem = o.optString("handItem", "none"),
-            voiceType = voiceType,
-            voicePitch = pitch,
-            voiceSpeed = voiceSpeed,
+            voiceType = rawVoiceType.ifBlank { "auto" },
             speakingStyle = o.optString("speakingStyle", "স্বাভাবিক"),
             description = o.optString("description", "")
+        )
+        val band = com.example.engine.VoiceProfileResolver.resolveAgeBand(draft)
+        val resolvedVoiceType = when {
+            rawVoiceType in setOf("male", "female", "child", "elder", "funny", "dramatic") -> rawVoiceType
+            else -> band.baseVoiceType
+        }
+        val profile = com.example.engine.VoiceProfileResolver.resolveProfile(
+            draft.copy(voiceType = resolvedVoiceType)
+        )
+        return draft.copy(
+            voiceType = resolvedVoiceType,
+            voiceId = profile.voiceId,
+            voicePitch = profile.pitch,
+            voiceSpeed = profile.speed
         )
     }
 
@@ -840,12 +889,17 @@ class FirebaseAiStoryProvider : StoryAiProvider {
                 val speaker = matched ?: chars.first()
                 val text = d.optString("text").trim()
                 if (text.isBlank()) return@mapNotNull null
+                val rawEmotion = d.optString("emotion", "neutral").trim()
+                val normEmotion = com.example.engine.VoiceProfileResolver.resolveEmotion(rawEmotion).let {
+                    if (it == com.example.engine.VoiceEmotion.NORMAL) "neutral" else it.id
+                }
                 DialogueLine(
                     id = newId("dl"),
                     speakerId = speaker.id,
                     text = text,
-                    emotion = d.optString("emotion", "neutral"),
+                    emotion = normEmotion,
                     voiceType = speaker.voiceType,
+                    voiceId = speaker.voiceId,
                     speed = speaker.voiceSpeed,
                     pitch = speaker.voicePitch,
                     pauseAfterSec = d.optDouble("pauseAfterSec", 0.25).toFloat().let { if (it.isFinite()) it.coerceIn(0.1f, 2f) else 0.25f },
@@ -975,6 +1029,40 @@ class FirebaseAiStoryProvider : StoryAiProvider {
     }
 
     companion object {
+        const val USER_FRIENDLY_FIREBASE_INIT_ERROR =
+            "AI সার্ভিস চালু হয়নি। অ্যাপটি বন্ধ করে আবার খুলুন এবং ইন্টারনেট সংযোগ পরীক্ষা করুন।"
+
+        fun mapUserFacingAiError(error: Throwable): String {
+            val raw = error.message.orEmpty()
+            val lower = raw.lowercase()
+            return when {
+                raw == USER_FRIENDLY_FIREBASE_INIT_ERROR -> USER_FRIENDLY_FIREBASE_INIT_ERROR
+                "default firebaseapp is not initialized" in lower ||
+                    "firebaseapp.initializeapp" in lower ||
+                    "firebaseapp" in lower && "not initialized" in lower -> {
+                    Log.e(TAG, "Raw Firebase initialization error suppressed from UI: $raw", error)
+                    USER_FRIENDLY_FIREBASE_INIT_ERROR
+                }
+                "app check" in lower || "403" in lower -> {
+                    "AI নিরাপত্তা যাচাই (App Check) সম্পন্ন হয়নি। কিছুক্ষণ পর আবার চেষ্টা করুন অথবা অ্যাপটি আপডেট করুন।"
+                }
+                error is RequestTimeoutException || error is TimeoutCancellationException || "timeout" in lower || "deadline exceeded" in lower -> {
+                    "AI সার্ভার থেকে উত্তর আসতে বেশি সময় লেগেছে। অনুগ্রহ করে আবার চেষ্টা করুন।"
+                }
+                error is QuotaExceededException || "429" in lower || "quota" in lower || "resource exhausted" in lower || "resource_exhausted" in lower -> {
+                    "AI সার্ভিসে এখন অতিরিক্ত চাপ রয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।"
+                }
+                error is java.net.UnknownHostException || "unable to resolve host" in lower || "network" in lower -> {
+                    "ইন্টারনেট সংযোগ পাওয়া যায়নি। সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।"
+                }
+                raw.isBlank() || raw.contains("Exception") || raw.contains("com.aistudio.") || raw.contains("com.google.firebase") -> {
+                    Log.e(TAG, "Raw internal AI error suppressed from UI: $raw", error)
+                    "AI সার্ভিসের সাথে সংযোগ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।"
+                }
+                else -> raw.take(220)
+            }
+        }
+
         private val MULTI_WS_REGEX = Regex("\\s+")
         private val MARKDOWN_FENCE_REGEX = Regex("^\\s*```(?:json)?\\s*\\n?([\\s\\S]*?)\\n?```\\s*$", RegexOption.IGNORE_CASE)
         private val PAREN_ANNOTATION_REGEX = Regex("\\([^)]*\\)|\\[[^]]*]")

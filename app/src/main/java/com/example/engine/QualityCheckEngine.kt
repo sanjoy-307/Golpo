@@ -102,8 +102,10 @@ object QualityCheckEngine {
             val d = sc.effectiveDurationSec(project.settings.secondsPerChar)
             if (rawBad || !d.isFinite() || d <= 0f || d > 600f) "দৃশ্য ${idx + 1}" else null
         }
-        val totalDur = project.totalDurationSec
-        items += if (badDurations.isNotEmpty() || !totalDur.isFinite() || totalDur <= 0f) {
+        val rawTotalDur = project.scenes.sumOf { sc ->
+            sc.effectiveDurationSec(project.settings.secondsPerChar).toDouble()
+        }.toFloat()
+        items += if (badDurations.isNotEmpty() || !rawTotalDur.isFinite() || rawTotalDur <= 0f) {
             QualityCheckItem(
                 "INVALID_DURATION", "অবৈধ দৈর্ঘ্য", QualitySeverity.BLOCKING,
                 if (badDurations.isNotEmpty()) "${badDurations.joinToString(", ")}-এর সময়সীমা ঠিক নয়।"
@@ -112,13 +114,13 @@ object QualityCheckEngine {
         } else {
             QualityCheckItem(
                 "INVALID_DURATION", "ভিডিও দৈর্ঘ্য", QualitySeverity.PASS,
-                "মোট দৈর্ঘ্য ${"%.1f".format(totalDur)} সেকেন্ড।"
+                "মোট দৈর্ঘ্য ${"%.1f".format(rawTotalDur)} সেকেন্ড।"
             )
         }
 
-        // 4. Missing dialogue
+        // 4. Missing dialogue (exclude intentional silent_visual beats)
         val noDialogueScenes = project.scenes.mapIndexedNotNull { idx, sc ->
-            if (sc.dialogues.none { it.text.isNotBlank() }) "দৃশ্য ${idx + 1}" else null
+            if (sc.narrationMode != "silent_visual" && sc.dialogues.none { it.text.isNotBlank() }) "দৃশ্য ${idx + 1}" else null
         }
         items += if (noDialogueScenes.isNotEmpty()) {
             QualityCheckItem(
@@ -128,7 +130,7 @@ object QualityCheckEngine {
         } else {
             QualityCheckItem(
                 "MISSING_DIALOGUE", "সংলাপ উপস্থিতি", QualitySeverity.PASS,
-                "সব দৃশ্যে সংলাপ আছে।"
+                "সব সংলাপ-নির্ভর দৃশ্যে সংলাপ আছে।"
             )
         }
 
@@ -380,6 +382,26 @@ object QualityCheckEngine {
                 "REPETITIVE_DIRECTION", "দৃশ্য বৈচিত্র্য", QualitySeverity.PASS,
                 "ক্যামেরা, অ্যাকশন ও লোকেশনে ভালো বৈচিত্র্য আছে।"
             )
+        }
+
+        // 15b. Background copy-paste repetition across multi-scene stories (catches A-B-A-B or 75% single bg)
+        if (project.scenes.size >= 6) {
+            val locCounts = project.scenes.groupingBy { it.locationId }.eachCount()
+            val topEntry = locCounts.maxByOrNull { it.value }
+            val topRatio = (topEntry?.value ?: 0).toFloat() / project.scenes.size.toFloat()
+            val uniqueLocs = locCounts.size
+            val tooFewLocs = project.scenes.size >= 10 && uniqueLocs < 3
+            items += if (topRatio > 0.60f || tooFewLocs) {
+                QualityCheckItem(
+                    "BACKGROUND_REPETITION", "ব্যাকগ্রাউন্ড পুনরাবৃত্তি", QualitySeverity.WARNING,
+                    "${project.scenes.size} টি দৃশ্যের মধ্যে মাত্র $uniqueLocs টি লোকেশন ব্যবহৃত হয়েছে ('${topEntry?.key}' ${(topRatio * 100).toInt()}%)।"
+                )
+            } else {
+                QualityCheckItem(
+                    "BACKGROUND_REPETITION", "ব্যাকগ্রাউন্ড বৈচিত্র্য", QualitySeverity.PASS,
+                    "${project.scenes.size} টি দৃশ্যে $uniqueLocs টি ভিন্ন লোকেশন ব্যবহৃত।"
+                )
+            }
         }
 
         // 16. Series continuity (for non-standalone Episode >= 2 projects)

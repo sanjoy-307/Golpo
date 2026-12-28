@@ -82,6 +82,7 @@ sealed interface VoiceCommand {
     data class SetBgm(val bgmMood: String, val targetLastScene: Boolean = false) : VoiceCommand
     data class SetSfx(val sfxId: String) : VoiceCommand
     data class AdjustVolume(val delta: Float? = null, val absolute: Float? = null) : VoiceCommand
+    data class AdjustSpeed(val delta: Float? = null, val absolute: Float? = null) : VoiceCommand
     data class ToggleMute(val muted: Boolean?) : VoiceCommand
 
     // Playback Control
@@ -239,7 +240,7 @@ object VoiceCommandParser {
         // Banglish
         "koro", "kor", "toiri", "dao", "din", "bodlao", "poriborton", "banao", "bana", "kholo", "khulo",
         "jao", "dekhao", "chalu", "bondho", "bondu", "rakho", "jog", "mucho", "muchho", "mucha",
-        "kopy", "barao", "komao", "shonao", "poro", "sarao", "sorao", "lagao", "hasao", "kadao", "nachao",
+        "kopy", "barao", "baraw", "komao", "komaw", "shonao", "poro", "sarao", "sorao", "lagao", "hasao", "kadao", "nachao",
         // English
         "change", "set", "make", "switch", "open", "show", "go", "apply", "turn",
         "give", "update", "use", "add", "create", "delete", "remove", "save",
@@ -260,11 +261,12 @@ object VoiceCommandParser {
         RegexOption.IGNORE_CASE
     )
 
-    // Matches natural self-correction: "<abandoned> ... না, <new command>" ONLY when a non-empty command follows!
+    // Matches natural self-correction with OR without punctuation: "... সরি/মানে/i mean/na <new command>"
     private val selfCorrectionRegex = Regex(
-        "(?:\\.\\.\\.|…|,|—|-)\\s*(?:না|নয়|na|no|sorry|i\\s+mean|মানে)\\s*[,।\\s]+(.{3,})$",
+        "(?:\\.\\.\\.|…|,|—|-|\\s)\\s*(?:সরি|না|নয়|na|no|sorry|i\\s+mean|মানে)\\s*[,।\\s]+(.{3,})$",
         RegexOption.IGNORE_CASE
     )
+    private val stutterRepeatRegex = Regex("(^|\\s)(\\S{2,})(?:\\s+\\2)+(?=\\s|$)", RegexOption.IGNORE_CASE)
 
     private val negationRegex = Regex(
         "(?:^|\\s)(?:don't|dont|do\\s+not|never|not|na)(?:\\s|$|[।,!?])|" +
@@ -345,6 +347,7 @@ object VoiceCommandParser {
         is VoiceCommand.StopPlayback -> "playback:stop"
         is VoiceCommand.SetVisualStyle -> "style:${command.visualStyle}"
         is VoiceCommand.AdjustVolume -> command.absolute?.let { "vol:${(it * 100).toInt()}%" } ?: "vol:${if ((command.delta ?: 0f) >= 0f) "+" else "-"}"
+        is VoiceCommand.AdjustSpeed -> command.absolute?.let { "speed:$it" } ?: "speed:${if ((command.delta ?: 0f) >= 0f) "+" else "-"}"
         is VoiceCommand.ToggleMute -> "mute:${command.muted ?: "toggle"}"
         is VoiceCommand.SetCamera -> "cam:${command.angle ?: command.movement ?: "default"}"
         is VoiceCommand.SetWeather -> command.sceneNumber?.let { "scene:$it:mood:${command.moodId}" } ?: "mood:${command.moodId}"
@@ -373,14 +376,15 @@ object VoiceCommandParser {
             lowerWorking.startsWith("গল্প পরিবর্তন ")
         ) return working
 
-        // Only treat "... না, <replacement>" as self-correction when <replacement> is a genuine positive command!
+        // Only treat "... সরি/মানে/i mean/না <replacement>" as self-correction when <replacement> is a genuine positive command!
         selfCorrectionRegex.find(working)?.let { m ->
             val corrected = m.groupValues[1].trim().replace(leadingFillerRegex, "").trim()
             if (corrected.length >= 3 && !isNegatedCommand(corrected.lowercase(Locale.ROOT))) {
-                return corrected
+                val dedup = stutterRepeatRegex.replace(corrected, "$1$2").trim()
+                if (parse(dedup).isSuccess) return dedup
             }
         }
-        return working
+        return stutterRepeatRegex.replace(working, "$1$2").trim()
     }
 
     fun detectLanguage(text: String): String {
@@ -579,6 +583,7 @@ object VoiceCommandParser {
 
         // 1. Undo / Redo (require exact token or explicit command phrase to prevent casual speech hits)
         if (lower == "undo" || lower.contains("undo করো") || lower.contains("undo koro") || lower.contains("আনডু") ||
+            lower.contains("আন্ডু") ||
             lower.contains("আগের অবস্থায় যাও") || lower.contains("আগের অবস্থায় ফিরে যাও") ||
             lower.contains("আগের অবস্থায় ফেরত") || lower == "পিছনে যাও"
         ) {
@@ -635,9 +640,10 @@ object VoiceCommandParser {
                     val query = extractAfterMarker(text, listOf("open project", "project open", "open", "প্রজেক্ট খোলো", "প্রজেক্ট খুলো", "project kholo", "খোলো", "খুলো", "kholo"))
                     return Result.success(VoiceCommand.OpenProject(query.take(60)))
                 }
-                lower.contains("new") || lower.contains("নতুন") || lower.contains("notun") ||
+                (lower.contains("new") || lower.contains("নতুন") || lower.contains("notun") ||
                     lower.contains("create") || lower.contains("বানা") || lower.contains("তৈরি") ||
-                    lower.contains("banao") || lower.contains("toiri") ->
+                    lower.contains("banao") || lower.contains("toiri")) &&
+                    !(lower.contains("গল্প") || lower.contains("story") || lower.contains("golpo") || lower.contains("কার্টুন") || lower.contains("cartoon")) ->
                     return Result.success(VoiceCommand.NewProject)
             }
         }
@@ -659,12 +665,14 @@ object VoiceCommandParser {
         val mentionsCreateVerb = lower.contains("বানা") || lower.contains("তৈরি") || lower.contains("banao") || lower.contains("make") || lower.contains("create")
         val mentionsCartoonWord = lower.contains("কার্টুন") || lower.contains("cartoon")
         if (mentionsStory && !mentionsScene) {
+            val explicitShorten = lower.contains("সংক্ষিপ্ত") || lower.contains("shorten") || lower.contains("shorter") ||
+                Regex("(?:গল্প(?:টা|টি)?|story|golpo)\\s*(?:ছোট|choto|chhoto)|(?:ছোট|choto|chhoto)\\s*(?:করে|করো|koro)").containsMatchIn(lower)
+            val explicitExpand = lower.contains("expand") || lower.contains("longer") || lower.contains("বিস্তারিত") ||
+                Regex("(?:গল্প(?:টা|টি)?|story|golpo)\\s*(?:বড়|boro)|(?:বড়|boro)\\s*(?:করে|করো|koro)").containsMatchIn(lower)
             when {
-                lower.contains("সংক্ষিপ্ত") || lower.contains("ছোট") || lower.contains("choto") ||
-                    lower.contains("chhoto") || lower.contains("shorten") || lower.contains("shorter") ->
+                explicitShorten && !mentionsCreateVerb ->
                     return Result.success(VoiceCommand.ShortenStory)
-                lower.contains("বড়") || lower.contains("boro") || lower.contains("expand") ||
-                    lower.contains("longer") || lower.contains("বিস্তারিত") ->
+                explicitExpand && !mentionsCreateVerb ->
                     return Result.success(VoiceCommand.ExpandStory)
                 lower.contains("regenerate") || lower.contains("আবার বানা") || lower.contains("নতুন করে বানা") || lower.contains("রিজেনারেট") ->
                     return Result.success(VoiceCommand.RegenerateStory)
@@ -684,18 +692,21 @@ object VoiceCommandParser {
             val mins = extractMinutes(normalized) ?: 1f
             return Result.success(VoiceCommand.CreateStoryFromPrompt(text, mins.coerceIn(0.5f, 8f)))
         }
-        // 4b. Language switch ("এই গল্পটা English-এ করো", "গল্পটা বাংলায় করো", "Banglish-এ করো")
+        // 4b. Language switch ("এই গল্পটা English-এ করো", "গল্পটা বাংলায় করো", "Banglish-এ করো", "Hindi-তে করো")
         val mentionsLanguageTarget = lower.contains("english") || lower.contains("ইংরেজি") || lower.contains("ইংলিশ") ||
             lower.contains("banglish") || lower.contains("বাংলিশ") ||
+            lower.contains("hindi") || lower.contains("হিন্দি") ||
             lower.contains("bangla") || lower.contains("bengali") || lower.contains("বাংলা")
         val hasLanguageCue = lower.contains("language") || lower.contains("ভাষা") ||
             lower.contains("english-এ") || lower.contains("english এ") || lower.contains("in english") ||
             lower.contains("banglish-এ") || lower.contains("banglish এ") || lower.contains("in banglish") ||
+            lower.contains("hindi-তে") || lower.contains("hindi তে") || lower.contains("in hindi") || lower.contains("হিন্দিতে") ||
             lower.contains("বাংলায়") || lower.contains("বাংলা-এ") || lower.contains("বাংলা এ") || lower.contains("in bangla") ||
             lower.contains("in bengali") || (mentionsStory && mentionsLanguageTarget && hasVerb)
         if (hasLanguageCue && mentionsLanguageTarget && !mentionsCreateVerb) {
             val targetLang = when {
                 lower.contains("english") || lower.contains("ইংরেজি") || lower.contains("ইংলিশ") -> "English"
+                lower.contains("hindi") || lower.contains("হিন্দি") -> "Hindi"
                 lower.contains("banglish") || lower.contains("বাংলিশ") -> "Banglish"
                 else -> "Bangla"
             }
@@ -758,7 +769,7 @@ object VoiceCommandParser {
                         }
                     } else {
                         // SelectScene ("সিন দুই দেখাও", "scene dui dekhao", "show scene two", "open scene 2")
-                        val hasSelectVerb = Regex("দেখাও|দেখান|dekhao|show|open|select|go\\s+to|খোলো|খুলো|যাও|jao|সিলেক্ট|নির্বাচন")
+                        val hasSelectVerb = Regex("দেখাও|দেখান|dekhao|show|open|select|go\\s+to|খোলো|খুলো|kholo|khulo|যাও|jao|সিলেক্ট|নির্বাচন")
                             .containsMatchIn(lower)
                         val hasAttributeCue = Regex("close|camera|ক্যামেরা|zoom|জুম|rain|বৃষ্টি|weather|আবহাওয়া|mood|background|ব্যাকগ্রাউন্ড|পটভূমি|caption|ক্যাপশন|light|আলো|emotion|ইমোশন|action|অ্যাকশন|sfx|bgm|music|মিউজিক")
                             .containsMatchIn(lower)
@@ -916,7 +927,11 @@ object VoiceCommandParser {
                 else -> null
             }
             val atEnd = lower.contains("শেষে") || lower.contains("last scene") || lower.contains("ending") || lower.contains("at the end")
-            if (bgm != null) return Result.success(VoiceCommand.SetBgm(bgm, targetLastScene = atEnd))
+            return if (bgm != null) {
+                Result.success(VoiceCommand.SetBgm(bgm, targetLastScene = atEnd))
+            } else {
+                Result.failure(IllegalArgumentException("অজানা BGM মুড। উপলব্ধ: calm, fun, sad, folk, thrill, none।"))
+            }
         }
         // Check TTS preview BEFORE ChangeCharacterVoice so "voice preview" never collides!
         if (lower.contains("tts") || lower.contains("read aloud") || lower.contains("read story") ||
@@ -962,10 +977,40 @@ object VoiceCommandParser {
             }
             return Result.success(VoiceCommand.AddSticker(emoji))
         }
-        if (hasVerb && (lower.contains("weather") || lower.contains("আবহাওয়া") || lower.contains("বৃষ্টি") || lower.contains("rain") || lower.contains("brishti") || lower.contains("কুয়াশা") || lower.contains("fog"))) {
+        // Stop rain / clear weather ("bristi bondho koro", "বৃষ্টি বন্ধ করো", "stop rain")
+        val hasRainWord = lower.contains("বৃষ্টি") || lower.contains("rain") || lower.contains("brishti") || lower.contains("bristi")
+        val hasStopWeatherVerb = lower.contains("bondho") || lower.contains("বন্ধ") || lower.contains("stop") || lower.contains("off") || lower.contains("থেমে") || lower.contains("সরাও") || lower.contains("remove")
+        if (hasRainWord && hasStopWeatherVerb) {
+            val targetSceneNum = if (mentionsScene) extractSceneNumber(normalized) else null
+            return Result.success(VoiceCommand.SetWeather("morning", sceneNumber = targetSceneNum))
+        }
+        val hasMoodWord = matchMoodId(lower) != null
+        val cleanMoodCandidate = lower.trim(' ', '.', '!', '।', ',', '?', ';', ':')
+        val isExactStandaloneMood = cleanMoodCandidate in setOf(
+            "morning", "dawn", "noon", "evening", "sunset", "night", "rain", "fog", "snow",
+            "সকাল", "ভোর", "দুপুর", "বিকেল", "সূর্যাস্ত", "রাত", "বৃষ্টি", "কুয়াশা", "তুষারপাত",
+            "sokal", "rat", "sondha", "bristi", "brishti", "kuasha"
+        )
+        if ((hasVerb || isExactStandaloneMood) && (hasRainWord || lower.contains("weather") || lower.contains("আবহাওয়া") || lower.contains("mood") || lower.contains("মুড") || lower.contains("কুয়াশা") || lower.contains("fog") || hasMoodWord)) {
             val mood = matchMoodId(lower)
             val targetSceneNum = if (mentionsScene) extractSceneNumber(normalized) else null
-            if (mood != null) return Result.success(VoiceCommand.SetWeather(mood, sceneNumber = targetSceneNum))
+            return if (mood != null) {
+                Result.success(VoiceCommand.SetWeather(mood, sceneNumber = targetSceneNum))
+            } else {
+                Result.failure(IllegalArgumentException("অজানা আবহাওয়া। উপলব্ধ: morning, noon, evening, night, rain, fog।"))
+            }
+        }
+        // Speed controls ("speed baraw", "speed komaw", "slow motion koro", "দ্রুত করো", "ধীরে করো")
+        if (lower.contains("speed") || lower.contains("স্পিড") || lower.contains("গতি") || lower.contains("slow motion") || lower.contains("স্লো মোশন")) {
+            return when {
+                lower.contains("slow motion") || lower.contains("স্লো মোশন") ->
+                    Result.success(VoiceCommand.AdjustSpeed(absolute = 0.65f))
+                lower.contains("barao") || lower.contains("baraw") || lower.contains("বাড়া") || lower.contains("বেশি") || lower.contains("fast") || lower.contains("up") || lower.contains("increase") ->
+                    Result.success(VoiceCommand.AdjustSpeed(delta = 0.2f))
+                lower.contains("komao") || lower.contains("komaw") || lower.contains("কমা") || lower.contains("কম") || lower.contains("slow") || lower.contains("down") || lower.contains("decrease") ->
+                    Result.success(VoiceCommand.AdjustSpeed(delta = -0.2f))
+                else -> Result.failure(IllegalArgumentException("গতি বাড়াতে বা কমাতে বলুন। যেমন: 'speed baraw' বা 'slow motion koro'।"))
+            }
         }
 
         // 9. Video duration vs Scene duration ("Video 30 seconds করো" vs "set duration 8 seconds" — never shrink whole video accidentally!)
@@ -985,8 +1030,12 @@ object VoiceCommandParser {
             }
         }
 
-        // 10. Character voice change
+        // 10. Character voice change (guard "ভয়েস বন্ধ করো" / "voice stop" -> StopPlayback instead of mutating voice!)
         if (lower.contains("voice") || lower.contains("ভয়েস") || lower.contains("কণ্ঠ") || lower.contains("গলা")) {
+            val isStopVoice = lower.contains("বন্ধ") || lower.contains("bondho") || lower.contains("stop") || lower.contains("থামা") || lower.contains("thama")
+            if (isStopVoice) {
+                return Result.success(VoiceCommand.StopPlayback)
+            }
             return Result.success(parseVoiceChange(lower))
         }
 
@@ -996,6 +1045,7 @@ object VoiceCommandParser {
         val hasShotWord = Regex("\\bshot\\b").containsMatchIn(lower) || lower.contains("শট")
         if (!isTroubleshooting && (lower.contains("camera") || lower.contains("ক্যামেরা") || hasShotWord ||
             lower.contains("close-up") || lower.contains("closeup") || lower.contains("close up") || lower.contains("ক্লোজ") ||
+            lower.contains("dolly in") || lower.contains("dolly out") || lower.contains("ডলি ইন") || lower.contains("ডলি আউট") ||
             lower.contains("zoom") || lower.contains("জুম") || lower.contains("tracking") || lower.contains("ট্র্যাকিং"))
         ) {
             val angle = when {
@@ -1049,24 +1099,45 @@ object VoiceCommandParser {
             }
         }
 
-        // 12. Emotion (requires explicit emotion word OR command verb to prevent TV/casual speech false triggers)
+        // 12. Emotion (all 14 emotions; reject unknown emotion instead of silently defaulting to "happy"!)
         val hasEmotionNoun = lower.contains("emotion") || lower.contains("ইমোশন") || lower.contains("আবেগ")
-        if (hasEmotionNoun || (hasVerb && (
-                lower.contains("funny") || lower.contains("মজার") || lower.contains("mojar") || lower.contains("হাসি") ||
-                    lower.contains("sad") || lower.contains("দুঃখ") || lower.contains("dukkho") || lower.contains("angry") || lower.contains("রাগ") ||
-                    lower.contains("happy") || lower.contains("খুশি") || lower.contains("khushi") || lower.contains("surprise") || lower.contains("অবাক")
-                ))
-        ) {
+        val hasExplicitEmotionWord = lower.contains("whisper") || lower.contains("ফিসফিস") ||
+            lower.contains("shouting") || lower.contains("shout") || lower.contains("চিৎকার") ||
+            lower.contains("crying") || lower.contains("কান্না") ||
+            lower.contains("laughing") || lower.contains("হাসিরত") ||
+            lower.contains("nervous") || lower.contains("নার্ভাস") ||
+            lower.contains("fear") || lower.contains("scared") || lower.contains("ভয়") || lower.contains("ভীত") ||
+            lower.contains("emotional") || lower.contains("আবেগঘন") ||
+            lower.contains("serious") || lower.contains("গম্ভীর") ||
+            lower.contains("excited") || lower.contains("উচ্ছ্বসিত") ||
+            lower.contains("funny") || lower.contains("মজার") || lower.contains("mojar") || lower.contains("হাসি") ||
+            lower.contains("sad") || lower.contains("দুঃখ") || lower.contains("dukkho") ||
+            lower.contains("angry") || lower.contains("রাগ") ||
+            lower.contains("happy") || lower.contains("খুশি") || lower.contains("khushi") ||
+            lower.contains("surprise") || lower.contains("অবাক") ||
+            lower.contains("normal") || lower.contains("স্বাভাবিক") ||
+            lower.contains("calm") || lower.contains("শান্ত")
+        if (hasEmotionNoun || (hasVerb && hasExplicitEmotionWord)) {
             val emotion = when {
+                lower.contains("whisper") || lower.contains("ফিসফিস") || lower.contains("quiet") -> "whisper"
+                lower.contains("shouting") || lower.contains("shout") || lower.contains("scream") || lower.contains("চিৎকার") -> "shouting"
+                lower.contains("crying") || lower.contains("কান্না") -> "crying"
+                lower.contains("laughing") || lower.contains("হাসিরত") || lower.contains("হাসি") -> "laughing"
+                lower.contains("nervous") || lower.contains("নার্ভাস") -> "nervous"
                 lower.contains("funny") || lower.contains("মজার") || lower.contains("mojar") || lower.contains("কমেডি") -> "funny"
-                lower.contains("sad") || lower.contains("দুঃখ") || lower.contains("dukkho") || lower.contains("কান্না") -> "sad"
+                lower.contains("sad") || lower.contains("দুঃখ") || lower.contains("dukkho") -> "sad"
                 lower.contains("angry") || lower.contains("রাগ") -> "angry"
                 lower.contains("surprise") || lower.contains("অবাক") -> "surprise"
-                lower.contains("scared") || lower.contains("ভয়") || lower.contains("ভীত") -> "scared"
+                lower.contains("fear") || lower.contains("scared") || lower.contains("frightened") || lower.contains("ভয়") || lower.contains("ভীত") -> "fear"
                 lower.contains("excited") || lower.contains("উচ্ছ্বসিত") -> "excited"
+                lower.contains("emotional") || lower.contains("আবেগঘন") -> "emotional"
                 lower.contains("calm") || lower.contains("শান্ত") -> "calm"
                 lower.contains("serious") || lower.contains("গম্ভীর") -> "serious"
-                else -> "happy"
+                lower.contains("normal") || lower.contains("স্বাভাবিক") || lower.contains("neutral") -> "neutral"
+                lower.contains("happy") || lower.contains("খুশি") || lower.contains("khushi") -> "happy"
+                else -> return Result.failure(
+                    IllegalArgumentException("অজানা ইমোশন। উপলব্ধ: happy, sad, angry, fear, surprise, excited, nervous, serious, emotional, whisper, shouting, crying, laughing, normal।")
+                )
             }
             return Result.success(VoiceCommand.SetEmotion(emotion))
         }
@@ -1115,6 +1186,11 @@ object VoiceCommandParser {
         }
 
         // 16. Action (requires command verb or "action"/"অ্যাকশন" so TV dialogue doesn't fire)
+        val hasDoorToken = lower.contains("দরজা") || lower.contains("door") || lower.contains("dorja") || lower.contains("dorsha")
+        if (hasVerb && hasDoorToken) {
+            val isClose = lower.contains("বন্ধ") || lower.contains("bondho") || lower.contains("close") || lower.contains("shut") || lower.contains("লাগা")
+            return Result.success(VoiceCommand.SetAction(if (isClose) "close_door" else "open_door"))
+        }
         val hasActionNoun = lower.contains("action") || lower.contains("অ্যাকশন")
         if ((hasVerb || hasActionNoun) && (
                 lower.contains("walk") || lower.contains("হাঁট") || lower.contains("run") || lower.contains("দৌড়") ||
@@ -1182,9 +1258,9 @@ object VoiceCommandParser {
         }
 
         // 17b. Standalone Playback Controls (strict anchored match avoids collisions with casual phrases like 'display brightness' or 'play ground')
-        val playRegex = Regex("^(?:play|play\\s+(?:koro|করো|now|video)|প্লে|প্লে\\s*(?:করো|কোরো)|ভিডিও\\s*(?:play|প্লে|চালাও|চালু\\s*করো|শুরু\\s*করো)|প্রিভিউ\\s*(?:play|প্লে|চালাও|চালু\\s*করো)|চালাও|chala[oy]|resume|resume\\s*(?:koro|করো)|আবার\\s*(?:চালাও|শুরু\\s*করো|স্টার্ট\\s*করো)|পুনরায়\\s*শুরু\\s*করো|abar\\s*(?:shuru\\s*koro|chalao)|start\\s*again|শুরু\\s*করো)$")
+        val playRegex = Regex("^(?:play|play\\s+(?:koro|করো|now|video)|প্লে|প্লে\\s*(?:করো|কোরো)|ভিডিও\\s*(?:play|প্লে|চালাও|চালু\\s*করো|শুরু\\s*করো)|প্রিভিউ\\s*(?:play|প্লে|চালাও|চালু\\s*করো)|চালু\\s*করো|চালাও|chala[oy]|resume|resume\\s*(?:koro|করো)|আবার\\s*(?:চালাও|শুরু\\s*করো|স্টার্ট\\s*করো)|পুনরায়\\s*শুরু\\s*করো|abar\\s*(?:shuru\\s*koro|chalao)|start\\s*again|শুরু\\s*করো)$")
         val pauseRegex = Regex("^(?:pause|pause\\s+(?:koro|করো|video)|পজ|পজ\\s*(?:করো|কোরো)|ভিডিও\\s*(?:pause|পজ|থামাও|বিরতি\\s*দাও)|বিরতি|বিরতি\\s*দাও|থামাও|একটু\\s*থামাও|thamao)$")
-        val stopRegex = Regex("^(?:stop|stop\\s+(?:koro|করো|video|playback)|স্টপ|স্টপ\\s*(?:করো|কোরো)|বন্ধ\\s*(?:করো|কোরো)|bondho\\s*koro|ভিডিও\\s*(?:stop|স্টপ|বন্ধ\\s*করো)|প্লেব্যাক\\s*(?:stop|স্টপ|বন্ধ\\s*করো)|সব\\s*বন্ধ\\s*করো|থামো|thamo)$")
+        val stopRegex = Regex("^(?:stop|stop\\s+(?:koro|করো|video|playback)|cancel|cancel\\s+(?:koro|করো)|বাতিল|বাতিল\\s*(?:করো|কোরো)|স্টপ|স্টপ\\s*(?:করো|কোরো)|বন্ধ\\s*(?:করো|কোরো)|bondho\\s*koro|ভিডিও\\s*(?:stop|স্টপ|বন্ধ\\s*করো)|প্লেব্যাক\\s*(?:stop|স্টপ|বন্ধ\\s*করো)|সব\\s*বন্ধ\\s*করো|থামো|thamo)$")
         if (playRegex.matches(cleanCmd)) {
             return Result.success(VoiceCommand.PlayPlayback)
         }
@@ -1223,28 +1299,44 @@ object VoiceCommandParser {
     private fun parseVoiceChange(lower: String): VoiceCommand.ChangeCharacterVoice {
         val canon = canonicalizeBangla(lower)
         val soft = canon.contains("নরম") || canon.contains("soft") || canon.contains("gentle") || canon.contains("মৃদু") || canon.contains("কোমল")
+        val isChildCue = canon.contains("শিশু") || canon.contains("বাচ্চা") || canon.contains("ছোট") || canon.contains("child") || canon.contains("kid")
+        val isTeenCue = canon.contains("কিশোরী") || canon.contains("কিশোর") || canon.contains("teen")
+        val isMiddleCue = canon.contains("মধ্যবয়স্ক") || canon.contains("middle")
+        val isElderCue = canon.contains("বৃদ্ধা") || canon.contains("বৃদ্ধ") || canon.contains("বয়স্ক") || canon.contains("দাদু") || canon.contains("দাদি") || canon.contains("elder") || canon.contains("old")
+        val isFemaleCue = canon.contains("নারী") || canon.contains("মেয়ে") || canon.contains("মহিলা") || canon.contains("বৃদ্ধা") || canon.contains("কিশোরী") || canon.contains("তরুণী") || canon.contains("female") || canon.contains("girl") || canon.contains("woman")
+        val isMaleCue = canon.contains("পুরুষ") || canon.contains("ছেলে") || canon.contains("তরুণ") || canon.contains("male") || canon.contains("boy") || canon.contains("man")
+
+        val bandHint: VoiceAgeBand? = when {
+            isElderCue && isFemaleCue -> VoiceAgeBand.ELDER_WOMAN
+            isElderCue -> VoiceAgeBand.ELDER_MAN
+            isChildCue && isFemaleCue -> VoiceAgeBand.YOUNG_GIRL
+            isChildCue && isMaleCue -> VoiceAgeBand.YOUNG_BOY
+            isChildCue -> VoiceAgeBand.OLDER_BOY
+            isTeenCue && isFemaleCue -> VoiceAgeBand.TEEN_GIRL
+            isTeenCue -> VoiceAgeBand.TEEN_BOY
+            isMiddleCue && isFemaleCue -> VoiceAgeBand.MIDDLE_AGED_WOMAN
+            isMiddleCue -> VoiceAgeBand.MIDDLE_AGED_MAN
+            isFemaleCue -> VoiceAgeBand.YOUNG_WOMAN
+            isMaleCue -> VoiceAgeBand.YOUNG_MAN
+            else -> null
+        }
+
         val pickedVoice = when {
-            canon.contains("শিশু") || canon.contains("বাচ্চা") || canon.contains("child") || canon.contains("kid") -> "child"
-            canon.contains("বয়স্ক") || canon.contains("দাদু") || canon.contains("elder") || canon.contains("old") -> "elder"
-            canon.contains("নারী") || canon.contains("মেয়ে") || canon.contains("female") || canon.contains("girl") -> "female"
             canon.contains("মজার") || canon.contains("funny") || canon.contains("comedy") -> "funny"
             canon.contains("নাটকীয়") || canon.contains("dramatic") -> "dramatic"
-            canon.contains("পুরুষ") || canon.contains("ছেলে") || canon.contains("male") || canon.contains("boy") -> "male"
+            bandHint != null -> bandHint.baseVoiceType
             else -> null
         }
-        val targetGender = when (pickedVoice) {
-            "female" -> "female"
-            "male" -> "male"
-            "child" -> "child"
+        val targetGender = when {
+            isFemaleCue -> "female"
+            isMaleCue -> "male"
+            isChildCue -> "child"
             else -> null
         }
-        val (basePitch, baseSpeed) = when (pickedVoice) {
-            "child" -> 1.3f to 1.04f
-            "female" -> 1.12f to 1.0f
-            "elder" -> 0.82f to 0.9f
-            "funny" -> 1.24f to 1.08f
-            "dramatic" -> 0.88f to 0.92f
-            "male" -> 0.96f to 1.0f
+        val (basePitch, baseSpeed) = when {
+            pickedVoice == "funny" -> 1.24f to 1.08f
+            pickedVoice == "dramatic" -> 0.88f to 0.92f
+            bandHint != null -> bandHint.defaultPitch to bandHint.defaultSpeed
             else -> null to null
         }
         val finalPitch = if (soft) ((basePitch ?: 1.0f) * 0.96f).coerceIn(0.6f, 1.8f) else basePitch
@@ -1308,11 +1400,11 @@ object VoiceCommandParser {
                     containsTermSafe(lower, m.labelBn) ||
                     containsTermSafe(lower, m.labelEn)
             }?.id ?: when {
-            containsTermSafe(lower, "brishti") || containsTermSafe(lower, "rain") -> "rain"
+            containsTermSafe(lower, "brishti") || containsTermSafe(lower, "bristi") || containsTermSafe(lower, "rain") -> "rain"
             containsTermSafe(lower, "fog") || containsTermSafe(lower, "kuasha") -> "fog"
-            containsTermSafe(lower, "night") || containsTermSafe(lower, "rat") -> "night"
-            containsTermSafe(lower, "evening") || containsTermSafe(lower, "sondha") -> "evening"
-            containsTermSafe(lower, "morning") || containsTermSafe(lower, "sokal") -> "morning"
+            containsTermSafe(lower, "night") || containsTermSafe(lower, "rat") || containsTermSafe(lower, "raat") -> "night"
+            containsTermSafe(lower, "evening") || containsTermSafe(lower, "sondha") || containsTermSafe(lower, "bikel") -> "evening"
+            containsTermSafe(lower, "morning") || containsTermSafe(lower, "sokal") || containsTermSafe(lower, "shokal") -> "morning"
             else -> null
         }
 
@@ -1592,7 +1684,7 @@ class VoiceCommandRecognizer(private val context: Context) : VoiceInputAdapter {
                     override fun onRmsChanged(rmsdB: Float) {
                         if (sessionGen.get() != myGen) return
                         if (rmsdB > peakRmsDb) peakRmsDb = rmsdB
-                        if (rmsdB >= 2.5f) {
+                        if (rmsdB >= 2.0f) {
                             markSpeechDetected()
                             scheduleWatchdog(force = false)
                         }
@@ -1637,8 +1729,10 @@ class VoiceCommandRecognizer(private val context: Context) : VoiceInputAdapter {
                             mainHandler.postDelayed(fallbackRunnable, 220L)
                             return
                         }
-                        // Bounded 2-step backoff retry for transient ERROR_RECOGNIZER_BUSY during mic handoffs
-                        if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && busyRetryCount < 2) {
+                        // Bounded retry for transient ERROR_RECOGNIZER_BUSY (2-step) and ERROR_AUDIO (1-step) during mic/TTS handoffs
+                        val shouldRetryBusy = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && busyRetryCount < 2
+                        val shouldRetryAudio = error == SpeechRecognizer.ERROR_AUDIO && busyRetryCount < 1
+                        if (shouldRetryBusy || shouldRetryAudio) {
                             releaseDeferred(sr)
                             val backoffMs = if (busyRetryCount == 0) 450L else 900L
                             val retryRunnable = Runnable {
@@ -1666,7 +1760,10 @@ class VoiceCommandRecognizer(private val context: Context) : VoiceInputAdapter {
                             mainHandler.postDelayed(retryRunnable, backoffMs)
                             return
                         }
-                        val msg = mapErrorMessage(error)
+                        val baseMsg = mapErrorMessage(error)
+                        val msg = if (error == SpeechRecognizer.ERROR_NO_MATCH && lastPartial.isNotBlank()) {
+                            "$baseMsg (আংশিক শোনা গিয়েছিল: \"${lastPartial.take(60)}\")"
+                        } else baseMsg
                         sessionGen.incrementAndGet()
                         releaseDeferred(sr)
                         dispatchError(error, msg, onError, onStructuredError)
@@ -1715,9 +1812,13 @@ class VoiceCommandRecognizer(private val context: Context) : VoiceInputAdapter {
                                 )
                             )
                         } else {
+                            val baseMsg = "কোনো লেখা শনাক্ত হয়নি। আবার বলুন।"
+                            val msg = if (lastPartial.isNotBlank()) {
+                                "$baseMsg (আংশিক শোনা গিয়েছিল: \"${lastPartial.take(60)}\")"
+                            } else baseMsg
                             dispatchError(
                                 SpeechRecognizer.ERROR_NO_MATCH,
-                                "কোনো লেখা শনাক্ত হয়নি। আবার বলুন।",
+                                msg,
                                 onError,
                                 onStructuredError
                             )

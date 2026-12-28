@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FontDownload
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,9 +44,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.mapSaver
@@ -84,7 +88,10 @@ fun AiModeScreen(
     onPickStyleImage: () -> Unit = {},
     onPickCustomFont: () -> Unit = {},
     onAnalyzeReferenceVideo: () -> Unit = {},
-    onClearReference: (String) -> Unit = {}
+    onClearReference: (String) -> Unit = {},
+    sessionNonce: Int = 0,
+    onNewStory: () -> Unit = {},
+    latestSeriesTitle: String = ""
 ) {
     val aiConfigSaver = remember {
         mapSaver(
@@ -103,7 +110,11 @@ fun AiModeScreen(
                     "ending" to c.storyEnding,
                     "world" to c.worldPreference,
                     "refnotes" to c.referenceNotes,
-                    "format" to c.productionFormat
+                    "format" to c.productionFormat,
+                    "epnum" to c.episodeNumber,
+                    "struct" to c.narrativeStructure,
+                    "narrator" to c.storytellerMode,
+                    "contseries" to c.continueSeriesId
                 )
             },
             restore = { m ->
@@ -121,13 +132,41 @@ fun AiModeScreen(
                     storyEnding = m["ending"] as? String ?: "ai_decide",
                     worldPreference = m["world"] as? String ?: "ai_decide",
                     referenceNotes = m["refnotes"] as? String ?: "",
-                    productionFormat = m["format"] as? String ?: "normal"
+                    productionFormat = m["format"] as? String ?: "normal",
+                    episodeNumber = m["epnum"] as? Int ?: 1,
+                    narrativeStructure = m["struct"] as? String ?: "auto",
+                    storytellerMode = m["narrator"] as? String ?: "auto",
+                    continueSeriesId = m["contseries"] as? String ?: ""
                 )
             }
         )
     }
     var config by rememberSaveable(stateSaver = aiConfigSaver) { mutableStateOf(AiModeConfig()) }
     var useCustomLength by rememberSaveable { mutableStateOf(false) }
+    var lastAppliedSessionNonce by rememberSaveable { mutableIntStateOf(sessionNonce) }
+    var userTouchedLength by rememberSaveable { mutableStateOf(false) }
+    var userTouchedFormat by rememberSaveable { mutableStateOf(false) }
+    var userTouchedStoryType by rememberSaveable { mutableStateOf(false) }
+    var userTouchedEnding by rememberSaveable { mutableStateOf(false) }
+    var userTouchedCharCount by rememberSaveable { mutableStateOf(false) }
+    var userTouchedLanguage by rememberSaveable { mutableStateOf(false) }
+    var userTouchedStyle by rememberSaveable { mutableStateOf(false) }
+    var showAdvancedOptions by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(sessionNonce) {
+        if (sessionNonce != lastAppliedSessionNonce) {
+            config = AiModeConfig()
+            useCustomLength = false
+            userTouchedLength = false
+            userTouchedFormat = false
+            userTouchedStoryType = false
+            userTouchedEnding = false
+            userTouchedCharCount = false
+            userTouchedLanguage = false
+            userTouchedStyle = false
+            lastAppliedSessionNonce = sessionNonce
+        }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -137,6 +176,18 @@ fun AiModeScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("ai_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "পিছনে")
+                    }
+                },
+                actions = {
+                    if (aiState !is AiGenerationState.Running) {
+                        TextButton(
+                            onClick = onNewStory,
+                            modifier = Modifier.testTag("ai_new_story_button")
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("নতুন গল্প")
+                        }
                     }
                 }
             )
@@ -231,7 +282,9 @@ fun AiModeScreen(
                                 onRetry = {
                                     onRetryReset()
                                     onGenerate(config)
-                                }
+                                },
+                                onNewStory = onNewStory,
+                                onDismiss = onRetryReset
                             )
                         }
 
@@ -239,19 +292,58 @@ fun AiModeScreen(
                         val quickBrief = remember(config.storyIdea, config) {
                             NaturalStoryPromptParser.parse(config.storyIdea, config)
                         }
-                        StudioSectionCard(title = "১. সহজ শুরু — শুধু গল্প বলুন বা লিখুন") {
+                        val buildEffectiveConfig: () -> AiModeConfig = {
+                            if (config.storyIdea.isNotBlank()) {
+                                val p = quickBrief.config
+                                config.copy(
+                                    storyLengthMinutes = if (userTouchedLength) config.storyLengthMinutes else p.storyLengthMinutes,
+                                    productionFormat = if (userTouchedFormat) config.productionFormat else p.productionFormat,
+                                    storyType = if (userTouchedStoryType) config.storyType else p.storyType,
+                                    storyEnding = if (userTouchedEnding) config.storyEnding else p.storyEnding,
+                                    characterCount = if (userTouchedCharCount) config.characterCount else p.characterCount,
+                                    language = if (userTouchedLanguage) config.language else p.language,
+                                    visualStyle = if (userTouchedStyle) config.visualStyle else p.visualStyle,
+                                    worldPreference = if (config.worldPreference != "ai_decide") config.worldPreference else p.worldPreference,
+                                    narrativeStructure = if (config.narrativeStructure !in setOf("auto", "ai_decide")) config.narrativeStructure else p.narrativeStructure,
+                                    storytellerMode = if (config.storytellerMode !in setOf("auto", "ai_decide")) config.storytellerMode else p.storytellerMode,
+                                    continueSeriesId = config.continueSeriesId.ifBlank { p.continueSeriesId },
+                                    episodeNumber = p.episodeNumber,
+                                    requestedCastSpecs = p.requestedCastSpecs
+                                )
+                            } else config
+                        }
+                        StudioSectionCard(title = "১. অটোমেটিক গল্প তৈরি — শুধু বলুন বা লিখুন") {
+                            Text(
+                                text = "একটি সাধারণ কথা লিখলেই গল্পকার AI নিজে গল্প, চরিত্র, কণ্ঠ, দৃশ্য, ব্যাকগ্রাউন্ড, ক্যামেরা, মিউজিক, SFX ও সাবটাইটেল তৈরি করবে।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             OutlinedTextField(
                                 value = config.storyIdea,
                                 onValueChange = { config = config.copy(storyIdea = it) },
-                                label = { Text("এক লাইনে গল্প লিখুন (বাকিটা গল্পকার সাজিয়ে নেবে)") },
-                                placeholder = { Text("যেমন: একটা বাচ্চার জন্মদিনের গল্প বানাও। ১ মিনিট। কার্টুন হবে। শেষে কেক কাটবে।") },
+                                label = { Text("এক লাইনে গল্প লিখুন (বাকিটা AI ডিরেক্টর সাজাবে)") },
+                                placeholder = { Text("যেমন: ২ মিনিটের একটা শিক্ষামূলক বাংলা কার্টুন গল্প বানাও") },
                                 minLines = 3,
                                 maxLines = 5,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("ai_story_idea_input")
                             )
-                            if (quickBrief.detectedHintsBn.isNotEmpty()) {
+                            if (quickBrief.isEpisodeContinuationRequest && latestSeriesTitle.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    modifier = Modifier.fillMaxWidth().testTag("ai_series_continuity_badge")
+                                ) {
+                                    Text(
+                                        text = "ধারাবাহিক সিরিজ: '$latestSeriesTitle'-এর চরিত্র ও কণ্ঠ অক্ষুণ্ণ রেখে পরের পর্ব তৈরি হবে।",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                            if (config.storyIdea.isNotBlank() && quickBrief.detectedHintsBn.isNotEmpty()) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -275,21 +367,35 @@ fun AiModeScreen(
                             }
                             Button(
                                 onClick = {
-                                    val applied = if (config.storyIdea.isNotBlank()) quickBrief.config else config
+                                    val applied = buildEffectiveConfig()
                                     config = applied
                                     onGenerate(applied)
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(50.dp)
+                                    .height(54.dp)
                                     .testTag("ai_quick_create_button"),
                                 shape = RoundedCornerShape(14.dp)
                             ) {
                                 Icon(Icons.Filled.AutoAwesome, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
-                                Text("এক ক্লিকে তৈরি করুন (Create with AI)", fontWeight = FontWeight.Bold)
+                                Text("এক ক্লিকে তৈরি করুন (Auto Director)", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { showAdvancedOptions = !showAdvancedOptions },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("ai_advanced_options_toggle")
+                            ) {
+                                Text(
+                                    if (showAdvancedOptions) "ঐচ্ছিক সেটিংস লুকান"
+                                    else "উন্নত / ঐচ্ছিক সেটিংস (দরকার না হলে ছোঁয়ার প্রয়োজন নেই)"
+                                )
                             }
                         }
+
+                        if (showAdvancedOptions) {
 
                         // Story Length
                         StudioSectionCard(title = "২. গল্পের দৈর্ঘ্য") {
@@ -299,6 +405,7 @@ fun AiModeScreen(
                                         selected = !useCustomLength && config.storyLengthMinutes == mins,
                                         onClick = {
                                             useCustomLength = false
+                                            userTouchedLength = true
                                             config = config.copy(storyLengthMinutes = mins)
                                         },
                                         label = { Text(label) }
@@ -306,7 +413,10 @@ fun AiModeScreen(
                                 }
                                 FilterChip(
                                     selected = useCustomLength,
-                                    onClick = { useCustomLength = true },
+                                    onClick = {
+                                        useCustomLength = true
+                                        userTouchedLength = true
+                                    },
                                     label = { Text("কাস্টম") }
                                 )
                             }
@@ -317,7 +427,10 @@ fun AiModeScreen(
                                 )
                                 Slider(
                                     value = config.storyLengthMinutes,
-                                    onValueChange = { config = config.copy(storyLengthMinutes = it) },
+                                    onValueChange = {
+                                        userTouchedLength = true
+                                        config = config.copy(storyLengthMinutes = it)
+                                    },
                                     valueRange = 0.5f..8f
                                 )
                             }
@@ -336,7 +449,10 @@ fun AiModeScreen(
                                 Catalogs.productionFormats.forEach { fmt ->
                                     FilterChip(
                                         selected = config.productionFormat == fmt.id,
-                                        onClick = { config = config.copy(productionFormat = fmt.id) },
+                                        onClick = {
+                                            userTouchedFormat = true
+                                            config = config.copy(productionFormat = fmt.id)
+                                        },
                                         label = { Text(fmt.labelBn) },
                                         modifier = Modifier.testTag("ai_format_chip_${fmt.id}")
                                     )
@@ -346,13 +462,19 @@ fun AiModeScreen(
                                 label = "গল্পের ধরন (Story Type)",
                                 items = Catalogs.storyTypes,
                                 selectedId = config.storyType,
-                                onSelect = { config = config.copy(storyType = it) },
+                                onSelect = {
+                                    userTouchedStoryType = true
+                                    config = config.copy(storyType = it)
+                                },
                                 testTag = "ai_story_type_dropdown"
                             )
                             if (config.storyType == "custom") {
                                 OutlinedTextField(
                                     value = config.customStoryType,
-                                    onValueChange = { config = config.copy(customStoryType = it) },
+                                    onValueChange = {
+                                        userTouchedStoryType = true
+                                        config = config.copy(customStoryType = it)
+                                    },
                                     label = { Text("নিজের গল্পের ধরন লিখুন") },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
@@ -362,7 +484,11 @@ fun AiModeScreen(
                                 label = "সমাপ্তি (Ending)",
                                 items = Catalogs.endings,
                                 selectedId = config.storyEnding,
-                                onSelect = { config = config.copy(storyEnding = it) }
+                                onSelect = {
+                                    userTouchedEnding = true
+                                    config = config.copy(storyEnding = it)
+                                },
+                                testTag = "ai_story_ending_dropdown"
                             )
                         }
 
@@ -390,7 +516,10 @@ fun AiModeScreen(
                                 listOf(0 to "AI ঠিক করবে", 2 to "২ জন", 3 to "৩ জন", 4 to "৪ জন", 5 to "৫ জন").forEach { (cnt, lbl) ->
                                     FilterChip(
                                         selected = config.characterCount == cnt,
-                                        onClick = { config = config.copy(characterCount = cnt) },
+                                        onClick = {
+                                            userTouchedCharCount = true
+                                            config = config.copy(characterCount = cnt)
+                                        },
                                         label = { Text(lbl) }
                                     )
                                 }
@@ -404,7 +533,10 @@ fun AiModeScreen(
                                 Catalogs.languages.forEach { lang ->
                                     FilterChip(
                                         selected = config.language == lang,
-                                        onClick = { config = config.copy(language = lang) },
+                                        onClick = {
+                                            userTouchedLanguage = true
+                                            config = config.copy(language = lang)
+                                        },
                                         label = { Text(lang) }
                                     )
                                 }
@@ -419,7 +551,10 @@ fun AiModeScreen(
                                 label = "ভিজ্যুয়াল স্টাইল",
                                 items = Catalogs.visualStyles,
                                 selectedId = config.visualStyle,
-                                onSelect = { config = config.copy(visualStyle = it) }
+                                onSelect = {
+                                    userTouchedStyle = true
+                                    config = config.copy(visualStyle = it)
+                                }
                             )
                             CatalogDropdown(
                                 label = "পটভূমি / জগৎ",
@@ -555,7 +690,11 @@ fun AiModeScreen(
                         }
 
                         Button(
-                            onClick = { onGenerate(config) },
+                            onClick = {
+                                val applied = buildEffectiveConfig()
+                                config = applied
+                                onGenerate(applied)
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(56.dp)
@@ -566,8 +705,9 @@ fun AiModeScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("AI দিয়ে সম্পূর্ণ কার্টুন তৈরি করুন", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
+                        } // end showAdvancedOptions
 
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(84.dp))
                     }
                 }
             }

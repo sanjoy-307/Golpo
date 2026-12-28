@@ -106,16 +106,32 @@ object Catalogs {
         CatalogItem("portal", "রহস্যময় দরজা", "Mysterious Portal"),
         CatalogItem("underground", "ভূগর্ভস্থ গুহা", "Underground Cavern"),
         CatalogItem("rooftop", "শহরের ছাদ", "Rooftop"),
-        CatalogItem("observatory", "মানমন্দির / তারাঘর", "Observatory")
+        CatalogItem("observatory", "মানমন্দির / তারাঘর", "Observatory"),
+        CatalogItem("desert", "মরুভূমি", "Desert"),
+        CatalogItem("hospital", "হাসপাতাল", "Hospital"),
+        CatalogItem("station", "রেলওয়ে স্টেশন", "Station"),
+        CatalogItem("historical", "ঐতিহাসিক প্রাসাদ", "Historical"),
+        CatalogItem("futuristic", "ভবিষ্যতের শহর", "Futuristic"),
+        CatalogItem("kitchen", "রান্নাঘর", "Kitchen"),
+        CatalogItem("library", "পাঠাগার / লাইব্রেরি", "Library"),
+        CatalogItem("shop_in", "দোকানের ভেতর", "Shop Interior")
+    )
+
+    /** Single source of truth for enclosed indoor locations (outdoor rain/snow MUST never leak inside). */
+    val indoorLocationIds: Set<String> = setOf(
+        "room", "office", "lab", "classroom", "portal", "underground", "hospital", "kitchen", "library", "shop_in"
     )
 
     val moods = listOf(
         CatalogItem("morning", "সকাল", "Morning"),
+        CatalogItem("dawn", "ভোর", "Dawn"),
         CatalogItem("noon", "দুপুর", "Noon"),
         CatalogItem("evening", "বিকেল", "Evening"),
+        CatalogItem("sunset", "সূর্যাস্ত", "Sunset"),
         CatalogItem("night", "রাত", "Night"),
         CatalogItem("rain", "বৃষ্টি", "Rain"),
-        CatalogItem("fog", "কুয়াশা", "Fog")
+        CatalogItem("fog", "কুয়াশা", "Fog"),
+        CatalogItem("snow", "তুষারপাত", "Snow")
     )
 
     val animations = listOf(
@@ -138,7 +154,31 @@ object Catalogs {
         CatalogItem("point", "ইশারা করছে", "Point"),
         CatalogItem("clap", "তালি দিচ্ছে", "Clap"),
         CatalogItem("dance", "নাচছে", "Dance"),
-        CatalogItem("laugh", "হো হো করে হাসছে", "Laugh")
+        CatalogItem("laugh", "হো হো করে হাসছে", "Laugh"),
+        CatalogItem("write", "বোর্ডে লিখছে", "Write"),
+        CatalogItem("read", "বই পড়ছে", "Read"),
+        CatalogItem("pickup", "জিনিস তুলছে", "Pick Up"),
+        CatalogItem("putdown", "জিনিস নামাচ্ছে", "Put Down"),
+        CatalogItem("open_door", "দরজা খুলছে", "Open Door"),
+        CatalogItem("close_door", "দরজা বন্ধ করছে", "Close Door"),
+        CatalogItem("climb_stairs", "সিঁড়ি দিয়ে উঠছে", "Climb Stairs"),
+        CatalogItem("climb_stairs_down", "সিঁড়ি দিয়ে নামছে", "Climb Stairs Down"),
+        CatalogItem("stand_up", "উঠে দাঁড়াচ্ছে", "Stand Up"),
+        CatalogItem("eat", "খাচ্ছে", "Eat"),
+        CatalogItem("drive_car", "গাড়ি চালাচ্ছে", "Drive Car"),
+        CatalogItem("ride_boat", "নৌকা চালাচ্ছে", "Ride Boat"),
+        CatalogItem("ride_rickshaw", "রিকশায় যাচ্ছে", "Ride Rickshaw"),
+        CatalogItem("ride_motorcycle", "মোটরসাইকেলে যাচ্ছে", "Ride Motorcycle"),
+        CatalogItem("ride_bus", "বাসে যাচ্ছে", "Ride Bus"),
+        CatalogItem("ride_truck", "ট্রাকে যাচ্ছে", "Ride Truck"),
+        CatalogItem("ride_train", "ট্রেনে যাচ্ছে", "Ride Train"),
+        CatalogItem("ride_launch", "লঞ্চ/স্টিমারে যাচ্ছে", "Ride Launch"),
+        CatalogItem("ride_ship", "জাহাজে যাচ্ছে", "Ride Ship"),
+        CatalogItem("ride_speedboat", "স্পিডবোটে যাচ্ছে", "Ride Speedboat"),
+        CatalogItem("fly_airplane", "বিমানে উড়ছে", "Fly Airplane"),
+        CatalogItem("fly_helicopter", "হেলিকপ্টারে উড়ছে", "Fly Helicopter"),
+        CatalogItem("hold_lantern", "লণ্ঠন ধরছে", "Hold Lantern"),
+        CatalogItem("hold_umbrella", "ছাতা ধরছে", "Hold Umbrella")
     )
 
     val cameraAngles = listOf(
@@ -190,12 +230,18 @@ object Catalogs {
         CatalogItem("angry", "রাগান্বিত", "Angry"),
         CatalogItem("surprise", "অবাক", "Surprised"),
         CatalogItem("scared", "ভীত", "Scared"),
+        CatalogItem("fear", "ভয়", "Fear"),
         CatalogItem("excited", "উচ্ছ্বসিত", "Excited"),
+        CatalogItem("nervous", "নার্ভাস", "Nervous"),
         CatalogItem("confused", "বিভ্রান্ত", "Confused"),
         CatalogItem("funny", "মজার", "Funny"),
         CatalogItem("serious", "গম্ভীর", "Serious"),
         CatalogItem("calm", "শান্ত", "Calm"),
-        CatalogItem("emotional", "আবেগঘন", "Emotional")
+        CatalogItem("emotional", "আবেগঘন", "Emotional"),
+        CatalogItem("whisper", "ফিসফিস", "Whisper"),
+        CatalogItem("shouting", "চিৎকার", "Shouting"),
+        CatalogItem("crying", "কান্নারত", "Crying"),
+        CatalogItem("laughing", "হাসিরত", "Laughing")
     )
 
     val transitions = listOf(

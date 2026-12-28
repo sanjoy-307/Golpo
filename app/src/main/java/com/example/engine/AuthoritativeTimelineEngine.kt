@@ -19,6 +19,7 @@ data class DialogueTimelineEntry(
     val narrationMode: String,
     val text: String,
     val emotion: String,
+    val voiceId: String = "",
     val audioStartSec: Float,
     val audioEndSec: Float,
     val pauseEndSec: Float,
@@ -97,7 +98,13 @@ object AuthoritativeTimelineBuilder {
                     val tEnd = if (line.trimEndSec.isFinite() && line.trimEndSec > 0f) {
                         line.trimEndSec.coerceAtMost(line.audioDurationSec)
                     } else line.audioDurationSec
-                    val spd = if (line.speed.isFinite()) line.speed.coerceIn(0.5f, 2f) else 1f
+                    val rawSpd = when {
+                        line.audioHasBakedVoice -> 1f
+                        line.voiceType == "auto" && kotlin.math.abs(line.speed - 1f) < 0.001f && charProfile != null ->
+                            charProfile.voiceSpeed
+                        else -> line.speed
+                    }
+                    val spd = if (rawSpd.isFinite()) rawSpd.coerceIn(0.5f, 2f) else 1f
                     sceneStart + w.startSec + ((tEnd - tStart).coerceAtLeast(0.3f) / spd)
                 } else {
                     sceneStart + w.speechEndSec
@@ -115,6 +122,7 @@ object AuthoritativeTimelineBuilder {
                     narrationMode = scene.narrationMode,
                     text = line.text,
                     emotion = line.emotion,
+                    voiceId = line.voiceId.ifBlank { charProfile?.voiceId.orEmpty() },
                     audioStartSec = aStart,
                     audioEndSec = aEnd,
                     pauseEndSec = pEnd,
@@ -218,6 +226,11 @@ object NarrationVisualSyncEngine {
         "rooftop" to listOf("ছাদে", "ছাদ", "rooftop"),
         "observatory" to listOf("মানমন্দির", "টেলিস্কোপ", "observatory"),
         "space" to listOf("মহাকাশে", "মহাকাশ", "চাঁদে", "space", "moon"),
+        "desert" to listOf("মরুভূমি", "মরুভুমি", "পিরামিড", "desert", "dune", "oasis", "pyramid"),
+        "hospital" to listOf("হাসপাতাল", "ক্লিনিক", "রোগী", "hospital", "clinic", "ward"),
+        "station" to listOf("স্টেশন", "রেলস্টেশন", "রেলওয়ে", "প্ল্যাটফর্ম", "station", "railway", "platform"),
+        "historical" to listOf("প্রাসাদ", "রাজবাড়ি", "জমিদার", "palace", "historical", "kingdom"),
+        "futuristic" to listOf("ভবিষ্যত", "সাইবার", "ফিউচারিস্টিক", "futuristic", "cyber", "neo city"),
         "room" to listOf("ঘরের ভিতরে", "ঘরের ভেতরে", "ঘরের ভেতর", "রুমের ভেতর", "inside room", "bedroom")
     )
 
@@ -238,13 +251,16 @@ object NarrationVisualSyncEngine {
         val mentionsFlashback = canon.contains("ফ্ল্যাশব্যাক") || canon.contains("অতীতের কথা") ||
             canon.contains("অতীতে ফিরে") || canon.contains("flashback")
 
-        // Locations
+        // Locations (guard Bangla compound city names so কক্সবাজার≠বাজার and চট্টগ্রাম≠গ্রাম!)
+        val locText = canon
+            .replace("কক্সবাজার", "কক্স_সৈকত")
+            .replace("চট্টগ্রাম", "বন্দর_নগর")
         locationPatterns.forEach { (locId, terms) ->
             val matched = terms.any { term ->
                 if (term.all { it in 'a'..'z' || it == ' ' }) {
-                    Regex("\\b${Regex.escape(term)}\\b").containsMatchIn(canon)
+                    Regex("\\b${Regex.escape(term)}\\b").containsMatchIn(locText)
                 } else {
-                    canon.contains(term)
+                    locText.contains(term)
                 }
             }
             if (matched && locId !in locations) {
@@ -255,18 +271,99 @@ object NarrationVisualSyncEngine {
         // Prevent generic "school" matching alongside more specific "classroom"
         if ("classroom" in locations) locations.remove("school")
 
-        // Door opening action
-        if ((canon.contains("দরজা") || canon.contains("door")) &&
-            (canon.contains("খুল") || canon.contains("খুলে") || canon.contains("open"))
-        ) {
+        // Door opening / closing action -> real hinged open_door / close_door animation!
+        val hasDoorWord = canon.contains("দরজা") || canon.contains("door")
+        val hasCloseVerb = Regex("বন্ধ(?!ু)|লাগা|লাগি|লাগিয়|আটকা|আটকে|ভেজা|ভেজিয়|\\bclose\\b|\\bclosed\\b|\\bshut\\b").containsMatchIn(canon)
+        if (hasDoorWord && (canon.contains("খুল") || canon.contains("খুলে") || canon.contains("open"))) {
             isDoorOpening = true
-            action = "point"
+            action = "open_door"
             isStrictAction = true
-            strictProps += "door_mystery"
             reasons += "দরজা খোলার কাজ"
+        } else if (hasDoorWord && hasCloseVerb) {
+            action = "close_door"
+            isStrictAction = true
+            reasons += "দরজা বন্ধ করার কাজ"
         }
 
         when {
+            canon.contains("সাইকেল") && !canon.contains("মোটর") || canon.contains("bicycle") || Regex("\\bcycle\\b").containsMatchIn(canon) -> {
+                action = "ride"; isStrictAction = true; reasons += "সাইকেল চালানোর বর্ণনা"
+            }
+            canon.contains("মোটরসাইকেল") || canon.contains("বাইক") || canon.contains("motorcycle") || Regex("\\bbike\\b").containsMatchIn(canon) -> {
+                action = "ride_motorcycle"; isStrictAction = true; reasons += "মোটরসাইকেল চালানোর বর্ণনা"
+            }
+            canon.contains("রিকশা") || canon.contains("rickshaw") -> {
+                action = "ride_rickshaw"; isStrictAction = true; reasons += "রিকশায় যাওয়ার বর্ণনা"
+            }
+            canon.contains("হেলিকপ্টার") || canon.contains("helicopter") -> {
+                action = "fly_helicopter"; isStrictAction = true; reasons += "হেলিকপ্টারে উড়ার বর্ণনা"
+            }
+            canon.contains("বিমান") || canon.contains("প্লেন") || canon.contains("উড়োজাহাজ") || canon.contains("airplane") || Regex("\\bplane\\b").containsMatchIn(canon) -> {
+                action = "fly_airplane"; isStrictAction = true; reasons += "বিমানে উড়ার বর্ণনা"
+            }
+            canon.contains("স্পিডবোট") || canon.contains("speedboat") -> {
+                action = "ride_speedboat"; isStrictAction = true; reasons += "স্পিডবোটে যাওয়ার বর্ণনা"
+            }
+            canon.contains("লঞ্চ") || canon.contains("স্টিমার") || canon.contains("launch") || canon.contains("steamer") -> {
+                action = "ride_launch"; isStrictAction = true; reasons += "লঞ্চ/স্টিমারে যাওয়ার বর্ণনা"
+            }
+            (canon.contains("জাহাজ") || Regex("\\bship\\b").containsMatchIn(canon)) &&
+                (canon.contains("চালা") || canon.contains("চড়") || canon.contains("যাচ্ছ") || canon.contains("যায়") || canon.contains("যাব") || canon.contains("ভাস") || canon.contains("সফর") || canon.contains("sail") || canon.contains("ride") || canon.contains("board")) -> {
+                action = "ride_ship"; isStrictAction = true; reasons += "জাহাজে যাওয়ার বর্ণনা"
+            }
+            (canon.contains("ট্রেন") || canon.contains("রেল") || Regex("\\btrain\\b").containsMatchIn(canon)) && !canon.contains("স্টেশন") -> {
+                action = "ride_train"; isStrictAction = true; reasons += "ট্রেনে যাওয়ার বর্ণনা"
+            }
+            canon.contains("ট্রাক") || Regex("\\btruck\\b").containsMatchIn(canon) -> {
+                action = "ride_truck"; isStrictAction = true; reasons += "ট্রাকে যাওয়ার বর্ণনা"
+            }
+            canon.contains("বাসে") || canon.contains("বাস ") || Regex("\\bbus\\b").containsMatchIn(canon) -> {
+                action = "ride_bus"; isStrictAction = true; reasons += "বাসে যাওয়ার বর্ণনা"
+            }
+            (canon.contains("নৌকা") || canon.contains("boat")) &&
+                (canon.contains("চালা") || canon.contains("চালি") || canon.contains("চড়") || canon.contains("বেয়ে") || canon.contains("বাই") || canon.contains("পার") || canon.contains("rowing") || canon.contains("sailing") || canon.contains("যায়") || canon.contains("যাচ্ছে") || canon.contains("গেল")) -> {
+                action = "ride_boat"; isStrictAction = true; reasons += "নৌকা চালানোর বর্ণনা"
+            }
+            (canon.contains("গাড়ি") || Regex("\\b(?:car|drive|driving)\\b").containsMatchIn(canon)) &&
+                (canon.contains("চালা") || canon.contains("চালি") || canon.contains("চড়") || canon.contains("যাচ্ছে") || canon.contains("গেল") || canon.contains("drive") || canon.contains("driving") || canon.contains("riding")) -> {
+                action = "drive_car"; isStrictAction = true; reasons += "গাড়ি চালানোর বর্ণনা"
+            }
+            (canon.contains("সিঁড়ি") || canon.contains("stairs") || canon.contains("staircase")) &&
+                (canon.contains("নাম") || canon.contains("নিচে") || canon.contains("down")) -> {
+                action = "climb_stairs_down"; isStrictAction = true; reasons += "সিঁড়ি দিয়ে নামার বর্ণনা"
+            }
+            canon.contains("সিঁড়ি") || canon.contains("stairs") || canon.contains("staircase") -> {
+                action = "climb_stairs"; isStrictAction = true; reasons += "সিঁড়ি দিয়ে ওঠার বর্ণনা"
+            }
+            (canon.contains("বোর্ড") || canon.contains("চক") || canon.contains("board") || canon.contains("chalk")) &&
+                (canon.contains("লিখ") || canon.contains("write") || canon.contains("writing") || canon.contains("wrote")) -> {
+                action = "write"; isStrictAction = true; reasons += "বোর্ডে লেখার বর্ণনা"
+            }
+            (canon.contains("বই") || canon.contains("book")) &&
+                (canon.contains("পড়") || canon.contains("read") || canon.contains("reading")) -> {
+                action = "read"; isStrictAction = true; reasons += "বই পড়ার বর্ণনা"
+            }
+            canon.contains("তুলে নিল") || canon.contains("তুলল") || canon.contains("pick up") || canon.contains("picked up") || canon.contains("তুলে ধর") -> {
+                action = "pickup"; isStrictAction = true; reasons += "জিনিস তোলার বর্ণনা"
+            }
+            canon.contains("নামিয়ে রাখ") || canon.contains("রেখে দিল") || canon.contains("put down") || canon.contains("placed down") -> {
+                action = "putdown"; isStrictAction = true; reasons += "জিনিস নামানোর বর্ণনা"
+            }
+            canon.contains("খাচ্ছে") || canon.contains("খেতে") || canon.contains("খাবার খা") || Regex("\\b(?:eat|eating)\\b").containsMatchIn(canon) -> {
+                action = "eat"; reasons += "খাওয়ার বর্ণনা"
+            }
+            canon.contains("উঠে দাঁড়") || canon.contains("stand up") || canon.contains("stood up") -> {
+                action = "stand_up"; reasons += "উঠে দাঁড়ানোর বর্ণনা"
+            }
+            canon.contains("ছাতা") || canon.contains("umbrella") -> {
+                if (action == null) action = "hold_umbrella"
+                reasons += "ছাতা ধরার বর্ণনা"
+            }
+            (canon.contains("লণ্ঠন") || canon.contains("হারিকেন") || canon.contains("lantern")) &&
+                (canon.contains("হাতে") || canon.contains("ধরে") || canon.contains("জ্বালা") || canon.contains("hold") || canon.contains("lit") || canon.contains("carry")) -> {
+                if (action == null) action = "hold_lantern"
+                reasons += "লণ্ঠন ধরার বর্ণনা"
+            }
             canon.contains("দৌড়") || canon.contains("run") || canon.contains("ছুটে") || canon.contains("পালিয়ে") -> {
                 action = "run"; isStrictAction = canon.contains("দৌড়াচ্ছে") || canon.contains("running")
                 reasons += "দৌড়ানোর বর্ণনা"
@@ -286,21 +383,25 @@ object NarrationVisualSyncEngine {
             canon.contains("হাত নাড়") || canon.contains("wave") || canon.contains("বিদায়") -> {
                 action = "wave"; reasons += "হাত নাড়ার বর্ণনা"
             }
-            canon.contains("বসে আছে") || canon.contains("বসে পড়") || canon.contains("sitting") -> {
+            canon.contains("বসে আছে") || canon.contains("বসে পড়") || canon.contains("বসল") || canon.contains("sitting") || canon.contains("sat down") -> {
                 if (action == null) action = "sit"
                 reasons += "বসার বর্ণনা"
             }
         }
 
+        val mentionsCry = canon.contains("কাঁদ") || canon.contains("কেঁদে") || canon.contains("কান্না") ||
+            canon.contains("দুঃখ") || Regex("\\b(?:sad|cry|crying|cried|weep|tears)\\b").containsMatchIn(canon)
         when {
+            mentionsCry -> {
+                emotion = if (canon.contains("ভয়") || canon.contains("ভীত") || canon.contains("scared")) "crying" else "sad"
+                if (action == null) action = "cry"
+                reasons += "দুঃখ/কান্না"
+            }
             canon.contains("ভয়") || canon.contains("ভীত") || canon.contains("scared") || canon.contains("afraid") || canon.contains("আতঙ্ক") -> {
                 emotion = "scared"; reasons += "ভয়ের অনুভূতি"
             }
             canon.contains("রাগ") || canon.contains("angry") || canon.contains("ক্রোধ") -> {
                 emotion = "angry"; reasons += "রাগের অনুভূতি"
-            }
-            canon.contains("কাঁদ") || canon.contains("কান্না") || canon.contains("দুঃখ") || canon.contains("sad") || canon.contains("cry") -> {
-                emotion = "sad"; if (action == null) action = "cry"; reasons += "দুঃখ/কান্না"
             }
             canon.contains("অবাক") || canon.contains("চমকে") || canon.contains("surprise") || canon.contains("বিস্মিত") -> {
                 emotion = "surprise"; if (action == null) action = "surprise"; reasons += "বিস্ময়"
@@ -327,12 +428,25 @@ object NarrationVisualSyncEngine {
             }
         }
 
+        val rainStopped = listOf("বৃষ্টি থেমে", "বৃষ্টি শেষে", "বৃষ্টি কমে", "বৃষ্টি নেই", "মেঘ কেটে", "rain stopped", "after rain", "rain cleared").any { canon.contains(it) }
+        val rainMatchEn = Regex("\\b(?:rain(?:y|ing|ed|fall)?|storm(?:y|s)?|thunder)\\b").containsMatchIn(canon)
+        val snowActive = canon.contains("তুষারপাত") || canon.contains("তুষার পড়") || canon.contains("বরফ পড়") ||
+            Regex("\\bsnow(?:ing|fall)\\b").containsMatchIn(canon)
         when {
-            canon.contains("বৃষ্টি") || canon.contains("ঝড়") || canon.contains("rain") || canon.contains("storm") -> {
+            !rainStopped && (canon.contains("বৃষ্টি") || canon.contains("ঝড়") || rainMatchEn) -> {
                 mood = "rain"; reasons += "বৃষ্টি/ঝড়ের আবহাওয়া"
+            }
+            snowActive -> {
+                mood = "snow"; reasons += "তুষারপাতের আবহাওয়া"
             }
             canon.contains("কুয়াশা") || canon.contains("fog") -> {
                 mood = "fog"; reasons += "কুয়াশাচ্ছন্ন পরিবেশ"
+            }
+            canon.contains("সূর্যাস্ত") || Regex("\\bsunset\\b").containsMatchIn(canon) -> {
+                mood = "sunset"; reasons += "সূর্যাস্তের আলো"
+            }
+            canon.contains("ভোর") || Regex("\\bdawn|sunrise\\b").containsMatchIn(canon) -> {
+                mood = "dawn"; reasons += "ভোরের আলো"
             }
             timeOfDay != null -> {
                 mood = timeOfDay
